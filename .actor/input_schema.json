@@ -1,0 +1,61 @@
+{
+    "title": "Bid.cars Scraper",
+    "description": "Scrape Bid.cars vehicle search results with direct API requests. Use a Bid.cars search URL or filter broadly with keyword and location.",
+    "type": "object",
+    "schemaVersion": 1,
+    "properties": {
+        "url": {
+            "title": "Search URL",
+            "type": "string",
+            "description": "Bid.cars search results URL or direct API request URL. URL filters take priority when provided.",
+            "editor": "textfield",
+            "prefill": "https://bid.cars/en/search/results?search-type=filters&status=All&type=Automobile&make=All&model=All&year-from=1900&year-to=2027&auction-type=All"
+        },
+        "keyword": {
+            "title": "Keyword",
+            "type": "string",
+            "description": "Optional post-filter for vehicle title, tag, VIN, lot number, seller, or damage text.",
+            "editor": "textfield"
+        },
+        "location": {
+            "title": "Location",
+            "type": "string",
+            "description": "Optional post-filter for the listing location text, such as Long Island or Cleveland (OH).",
+            "editor": "textfield"
+        },
+        "results_wanted": {
+            "title": "Results wanted",
+            "type": "integer",
+            "description": "Maximum number of listings to save.",
+            "minimum": 1,
+            "editor": "number",
+            "default": 20,
+            "prefill": 20
+        },
+        "max_pages": {
+            "title": "Max pages",
+            "type": "integer",
+            "description": "Maximum number of Bid.cars API pages to fetch.",
+            "minimum": 1,
+            "editor": "number",
+            "default": 2,
+            "prefill": 2
+        },
+        "proxyConfiguration": {
+            "title": "Proxy configuration",
+            "type": "object",
+            "description": "Optional proxy settings for Apify Proxy or custom proxies.",
+            "editor": "proxy",
+            "prefill": {
+                "useApifyProxy": false,
+                "apifyProxyGroups": []
+            },
+            "default": {
+                "useApifyProxy": false,
+                "apifyProxyGroups": []
+            }
+        }
+    },
+    "required": [],
+    "additionalProperties": false
+}

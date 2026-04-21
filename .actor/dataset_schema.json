@@ -1,0 +1,58 @@
+{
+  "actorSpecification": 1,
+  "fields": {},
+  "views": {
+    "overview": {
+      "title": "Overview",
+      "transformation": {
+        "fields": [
+          "title",
+          "lot",
+          "vin",
+          "location",
+          "primary_damage",
+          "search_status",
+          "prebid_price",
+          "url"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "title": {
+            "label": "Vehicle",
+            "format": "text"
+          },
+          "lot": {
+            "label": "Lot",
+            "format": "text"
+          },
+          "vin": {
+            "label": "VIN",
+            "format": "text"
+          },
+          "location": {
+            "label": "Location",
+            "format": "text"
+          },
+          "primary_damage": {
+            "label": "Damage",
+            "format": "text"
+          },
+          "search_status": {
+            "label": "Status",
+            "format": "text"
+          },
+          "prebid_price": {
+            "label": "Prebid",
+            "format": "text"
+          },
+          "url": {
+            "label": "Listing URL",
+            "format": "link"
+          }
+        }
+      }
+    }
+  }
+}
