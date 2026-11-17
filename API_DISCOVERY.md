@@ -113,6 +113,6 @@
 ## Runtime Notes
 
 - Plain PowerShell `Invoke-RestMethod` requests from this environment received a Cloudflare challenge page.
-- The actor runtime still succeeds with direct HTTP requests when using `got-scraping` plus normal browser-like headers.
+- The actor runtime still succeeds with direct HTTP requests when using `impit` (Chrome profile) plus normal browser-like headers.
 - `proxyConfiguration` remains optional and is supported for users who need more stable cloud or local runs.
 - The actor can remain fully HTTP-based. A browser fallback was not required.

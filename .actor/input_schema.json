@@ -44,15 +44,19 @@
         "proxyConfiguration": {
             "title": "Proxy configuration",
             "type": "object",
-            "description": "Optional proxy settings for Apify Proxy or custom proxies.",
+            "description": "Bid.cars blocks Apify datacenter IPs with a Cloudflare challenge, so Apify Residential proxy is the default. Replace it only if you have your own proxies.",
             "editor": "proxy",
             "prefill": {
-                "useApifyProxy": false,
-                "apifyProxyGroups": []
+                "useApifyProxy": true,
+                "apifyProxyGroups": [
+                    "RESIDENTIAL"
+                ]
             },
             "default": {
-                "useApifyProxy": false,
-                "apifyProxyGroups": []
+                "useApifyProxy": true,
+                "apifyProxyGroups": [
+                    "RESIDENTIAL"
+                ]
             }
         }
     },

@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 
 import { Actor, Dataset, log } from 'apify';
-import { gotScraping } from 'got-scraping';
+import { Impit } from 'impit';
 
 const BASE_URL = 'https://bid.cars';
 const TOOLBAR_URL = `${BASE_URL}/app/search/toolbar/en`;
@@ -405,28 +405,28 @@ const matchesListingFilters = (listing, input) => {
 
 const getUniqueListingKey = (listing) => listing.lot || listing.vin || listing.url || listing.tag || '';
 
+const sharedClient = new Impit({ browser: 'chrome', timeout: 30000 });
+
 const fetchJson = async (url, proxyConfiguration, label = 'Request') => {
     for (let attempt = 1; attempt <= MAX_REQUEST_ATTEMPTS; attempt += 1) {
         try {
-            const proxyUrl = proxyConfiguration ? await proxyConfiguration.newUrl() : undefined;
-            const response = await gotScraping({
-                url,
-                proxyUrl,
-                responseType: 'json',
-                retry: { limit: 0 },
-                timeout: { request: 30000 },
-                headers: {
-                    accept: 'application/json, text/plain, */*',
-                    'accept-language': 'en-US,en;q=0.9',
-                    referer: 'https://bid.cars/',
-                    'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:147.0) Gecko/20100101 Firefox/147.0',
-                },
-                throwHttpErrors: true,
+            // impit impersonates Chrome's TLS/HTTP2 fingerprint; got-scraping is challenged by Cloudflare (403).
+            // A fresh session per attempt gets a fresh proxy IP; reusing a client keeps the same IP and the same 403.
+            const proxyUrl = proxyConfiguration ? await proxyConfiguration.newUrl(`bidcars${Date.now()}${attempt}`) : undefined;
+            const client = proxyUrl ? new Impit({ browser: 'chrome', proxyUrl, timeout: 30000 }) : sharedClient;
+            const response = await client.fetch(url, {
+                headers: { referer: 'https://bid.cars/en/search/results' },
             });
 
-            return typeof response.body === 'string' ? JSON.parse(response.body) : response.body;
+            if (!response.ok) {
+                const error = new Error(`${label} returned status ${response.status}`);
+                error.statusCode = response.status;
+                throw error;
+            }
+
+            return await response.json();
         } catch (error) {
-            const statusCode = error.response?.statusCode;
+            const statusCode = error.statusCode ?? error.response?.statusCode;
             const canRetry = attempt < MAX_REQUEST_ATTEMPTS && (!statusCode || statusCode >= 500 || [403, 408, 409, 425, 429].includes(statusCode));
 
             if (!canRetry) {
@@ -554,6 +554,16 @@ const applyKeywordFiltersToParsedUrl = (parsedUrl, inferredFilters) => {
     return { ...parsedUrl, params };
 };
 
+const ensureProxyConfiguration = async (proxyConfiguration) => {
+    if (proxyConfiguration || !Actor.isAtHome()) {
+        return proxyConfiguration;
+    }
+
+    // Cloudflare answers 403 to Apify datacenter IPs, so unproxied cloud runs cannot work.
+    log.warning('No proxy configured. Using Apify Residential proxy, which Bid.cars requires from cloud IPs.');
+    return Actor.createProxyConfiguration({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] });
+};
+
 const flushPendingItems = async (pendingItems) => {
     if (!pendingItems.length) {
         return 0;
@@ -569,9 +579,9 @@ await Actor.init();
 try {
     const rawInput = await resolveRawInput();
     const input = normalizeInput(rawInput);
-    const proxyConfiguration = input.proxyConfiguration
-        ? await Actor.createProxyConfiguration(input.proxyConfiguration)
-        : undefined;
+    const proxyConfiguration = await ensureProxyConfiguration(
+        input.proxyConfiguration ? await Actor.createProxyConfiguration(input.proxyConfiguration) : undefined,
+    );
 
     let parsedUrl = parseBidCarsUrl(input.url);
     const effectiveKeyword = input.keyword || parsedUrl.derivedKeyword;
@@ -601,7 +611,7 @@ try {
         hasLocation: Boolean(runtimeInput.location),
         resultsWanted: runtimeInput.resultsWanted,
         maxPages: runtimeInput.maxPages,
-        usedProxy: Boolean(runtimeInput.proxyConfiguration),
+        usedProxy: Boolean(proxyConfiguration),
     });
 
     const seenKeys = new Set();
@@ -686,11 +696,15 @@ try {
         resultsWanted: runtimeInput.resultsWanted,
         hasKeyword: Boolean(runtimeInput.keyword),
         hasLocation: Boolean(runtimeInput.location),
-        usedProxy: Boolean(runtimeInput.proxyConfiguration),
+        usedProxy: Boolean(proxyConfiguration),
     });
 } catch (error) {
+    if ((error.statusCode ?? error.response?.statusCode) === 403) {
+        log.warning('Bid.cars challenged every attempt with Cloudflare (403). Retry the run or change the proxy group in the input.');
+    }
+
     log.exception(error, 'Bid.cars actor failed');
     process.exitCode = 1;
 } finally {
-    await Actor.exit();
+    await Actor.exit({ exitCode: process.exitCode ?? 0 });
 }

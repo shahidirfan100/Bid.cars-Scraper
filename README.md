@@ -77,7 +77,7 @@ A filtered Bid.cars search URL is the most precise starting point because it car
 | `location` | String | No | Empty | Optional post-filter for the listing location text, such as `Long Island` or `Cleveland (OH)`. |
 | `results_wanted` | Integer | No | `20` | Maximum number of vehicle records to save. Minimum: `1`. |
 | `max_pages` | Integer | No | `2` | Maximum number of Bid.cars result pages to process. Minimum: `1`. |
-| `proxyConfiguration` | Object | No | `{"useApifyProxy": false}` | Optional proxy settings for runs that need additional request stability. |
+| `proxyConfiguration` | Object | No | Apify Residential proxy | Bid.cars blocks Apify datacenter IPs with a Cloudflare challenge, so Residential proxy is the default. Replace it only when you have your own proxies. |
 
 ## Output Data
 
@@ -156,9 +156,9 @@ Collect vehicles matching a model keyword and keep only records from a matching 
 }
 ```
 
-### Proxy-enabled run
+### Proxy configuration
 
-Enable Apify Proxy for larger or recurring collection jobs that need additional stability.
+Apify Residential proxy is used by default because Bid.cars answers `403` to datacenter IPs, including Apify's own. Cloud runs stay on the Residential pool unless you supply custom `proxyUrls`. Each retry uses a fresh proxy session, so a challenged IP is replaced instead of retried.
 
 ```json
 {
