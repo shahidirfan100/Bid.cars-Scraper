@@ -1,16 +1,21 @@
-import { readFile } from 'node:fs/promises';
-
 import { Actor, Dataset, log } from 'apify';
 import { Impit } from 'impit';
 
 const BASE_URL = 'https://bid.cars';
 const TOOLBAR_URL = `${BASE_URL}/app/search/toolbar/en`;
-const LOCAL_INPUT_FILE = new URL('../INPUT.json', import.meta.url);
 const DEFAULT_SEARCH_PATH = '/app/search/request';
 const DEFAULT_RESULTS_WANTED = 20;
 const DEFAULT_MAX_PAGES = 2;
 const BATCH_SIZE = 50;
 const MAX_REQUEST_ATTEMPTS = 4;
+// Chrome 100-116 fingerprints are challenged by Cloudflare (403); the profiles below pass.
+const DEFAULT_BROWSER_PROFILES = ['chrome', 'firefox144', 'chrome142', 'ios18', 'firefox158'];
+const BROWSER_PROFILES = String(process.env.BIDCARS_BROWSER_PROFILES || '')
+    .split(',')
+    .map((profile) => profile.trim())
+    .filter(Boolean);
+const PROFILE_LADDER = BROWSER_PROFILES.length ? BROWSER_PROFILES : DEFAULT_BROWSER_PROFILES;
+const RETRYABLE_STATUS = new Set([403, 408, 409, 425, 429]);
 const SEARCH_TEXT_KEYS = ['keyword', 'query', 'q', 'search', 'text'];
 const DEFAULT_SEARCH_PARAMS = Object.freeze({
     'search-type': 'filters',
@@ -25,9 +30,10 @@ const DEFAULT_SEARCH_PARAMS = Object.freeze({
 
 let toolbarEntriesPromise;
 
-const sleep = (ms) => new Promise((resolve) => {
-    setTimeout(resolve, ms);
-});
+const sleep = (ms) =>
+    new Promise((resolve) => {
+        setTimeout(resolve, ms);
+    });
 
 const hasObjectKeys = (value) => Boolean(value && typeof value === 'object' && Object.keys(value).length);
 
@@ -36,13 +42,18 @@ const cleanUrlCandidate = (value) => {
         return '';
     }
 
-    let cleaned = value.replace(/&amp;/gi, '&').replace(/[\u200B-\u200D\uFEFF]/g, ' ').trim();
+    let cleaned = value
+        .replace(/&amp;/gi, '&')
+        .replace(/[\u200B-\u200D\uFEFF]/g, ' ')
+        .trim();
     if (!cleaned) {
         return '';
     }
 
     const absoluteMatch = cleaned.match(/((?:https?:\/\/)?(?:www\.)?bid\.cars[^\s"'<>]*)/i);
-    const relativeMatch = cleaned.match(/(\/(?:[a-z]{2}\/)?search\/results[^\s"'<>]*|\/app\/search\/(?:archived\/)?request[^\s"'<>]*)/i);
+    const relativeMatch = cleaned.match(
+        /(\/(?:[a-z]{2}\/)?search\/results[^\s"'<>]*|\/app\/search\/(?:archived\/)?request[^\s"'<>]*)/i,
+    );
 
     if (absoluteMatch) {
         cleaned = absoluteMatch[1];
@@ -73,12 +84,12 @@ const firstNonEmptyUrl = (input) => {
         input.startUrl,
         Array.isArray(input.startUrls)
             ? input.startUrls.find((value) => {
-                if (typeof value === 'string') {
-                    return value.trim();
-                }
+                  if (typeof value === 'string') {
+                      return value.trim();
+                  }
 
-                return typeof value?.url === 'string' && value.url.trim();
-            })
+                  return typeof value?.url === 'string' && value.url.trim();
+              })
             : undefined,
     ].map((value) => {
         if (typeof value === 'string') {
@@ -95,10 +106,15 @@ const firstNonEmptyUrl = (input) => {
     return candidates.find(Boolean) || '';
 };
 
-const hasSearchCriteria = (input) => Boolean(firstNonEmptyUrl(input) || String(input.keyword || '').trim() || String(input.location || '').trim());
-
-const normalizeText = (value) => String(value || '').toLowerCase().replace(/\s+/g, ' ').trim();
-const normalizeKeywordToken = (value) => normalizeText(value).replace(/[^a-z0-9]+/g, ' ').trim();
+const normalizeText = (value) =>
+    String(value || '')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim();
+const normalizeKeywordToken = (value) =>
+    normalizeText(value)
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
 
 const normalizePositiveInteger = (value, fallback) => {
     const numericValue = Number(value);
@@ -109,7 +125,8 @@ const normalizePositiveInteger = (value, fallback) => {
     return Math.floor(numericValue);
 };
 
-const sortObjectEntries = (object) => Object.entries(object || {}).sort(([left], [right]) => left.localeCompare(right, 'en'));
+const sortObjectEntries = (object) =>
+    Object.entries(object || {}).sort(([left], [right]) => left.localeCompare(right, 'en'));
 
 const coerceBoolean = (value) => {
     if (typeof value === 'boolean') {
@@ -195,28 +212,7 @@ const collectImageUrls = (listing) => {
     return imageUrls;
 };
 
-const loadLocalInputFallback = async () => {
-    try {
-        const fileContents = await readFile(LOCAL_INPUT_FILE, 'utf8');
-        return JSON.parse(fileContents);
-    } catch (error) {
-        log.warning('Local INPUT.json fallback could not be loaded', { message: error.message });
-        return {};
-    }
-};
-
-const resolveRawInput = async () => {
-    const actorInput = (await Actor.getInput()) || {};
-    if (hasSearchCriteria(actorInput)) {
-        return actorInput;
-    }
-
-    const localInput = await loadLocalInputFallback();
-    return {
-        ...localInput,
-        ...actorInput,
-    };
-};
+const resolveRawInput = async () => (await Actor.getInput()) || {};
 
 const normalizeProxyConfiguration = (value) => {
     if (!hasObjectKeys(value)) {
@@ -338,7 +334,9 @@ const normalizeListing = (listing) => {
         sale_document_status: listing?.sale_document_external_status,
         sale_document_split: listing?.sale_document_split,
         title_has_lien: coerceBoolean(listing?.title_has_lien),
-        title_has_lien_code: Number.isFinite(Number(listing?.title_has_lien)) ? Number(listing.title_has_lien) : undefined,
+        title_has_lien_code: Number.isFinite(Number(listing?.title_has_lien))
+            ? Number(listing.title_has_lien)
+            : undefined,
         prebid_close_time: listing?.prebid_close_time_lang?.en,
         buy_now_close_time: listing?.buy_now_close_time,
         time_left_seconds: Number.isFinite(Number(listing?.time_left)) ? Number(listing.time_left) : undefined,
@@ -405,55 +403,150 @@ const matchesListingFilters = (listing, input) => {
 
 const getUniqueListingKey = (listing) => listing.lot || listing.vin || listing.url || listing.tag || '';
 
-const sharedClient = new Impit({ browser: 'chrome', timeout: 30000 });
+const requestStats = { requests: 0, retries: 0, recovered: 0, blocked: {} };
+let profileIndex = 0;
+let sessionClient;
+let sessionProfile;
+let proxySessionCount = 0;
+
+const currentProfile = () => PROFILE_LADDER[profileIndex % PROFILE_LADDER.length];
+
+const resetSession = () => {
+    sessionClient = undefined;
+    sessionProfile = undefined;
+};
+
+const getSessionClient = async (proxyConfiguration, profile) => {
+    if (sessionClient && sessionProfile === profile) {
+        return sessionClient;
+    }
+
+    proxySessionCount += 1;
+    // One client per proxy session keeps cookies and the exit IP; a new session id rotates the IP after a block.
+    const proxyUrl = proxyConfiguration ? await proxyConfiguration.newUrl(`bidcars${proxySessionCount}`) : undefined;
+    sessionClient = new Impit({ browser: profile, proxyUrl, timeout: 30000 });
+    sessionProfile = profile;
+    return sessionClient;
+};
+
+const parseJsonBody = (body) => {
+    try {
+        return JSON.parse(body);
+    } catch {
+        return undefined;
+    }
+};
 
 const fetchJson = async (url, proxyConfiguration, label = 'Request') => {
+    let lastError;
+
     for (let attempt = 1; attempt <= MAX_REQUEST_ATTEMPTS; attempt += 1) {
+        const profile = currentProfile();
         try {
-            // impit impersonates Chrome's TLS/HTTP2 fingerprint; got-scraping is challenged by Cloudflare (403).
-            // A fresh session per attempt gets a fresh proxy IP; reusing a client keeps the same IP and the same 403.
-            const proxyUrl = proxyConfiguration ? await proxyConfiguration.newUrl(`bidcars${Date.now()}${attempt}`) : undefined;
-            const client = proxyUrl ? new Impit({ browser: 'chrome', proxyUrl, timeout: 30000 }) : sharedClient;
+            const client = await getSessionClient(proxyConfiguration, profile);
+            requestStats.requests += 1;
             const response = await client.fetch(url, {
                 headers: { referer: 'https://bid.cars/en/search/results' },
             });
+            const payload = parseJsonBody(await response.text());
 
-            if (!response.ok) {
-                const error = new Error(`${label} returned status ${response.status}`);
+            // Cloudflare also answers 200 with an HTML challenge, so a non-JSON body counts as a block.
+            if (!response.ok || payload === undefined) {
+                const error = new Error(
+                    response.ok
+                        ? `${label} returned a non-JSON body (Cloudflare challenge)`
+                        : `${label} returned status ${response.status}`,
+                );
                 error.statusCode = response.status;
+                error.challenged = response.status === 403 || payload === undefined;
+                error.retryAfter = response.headers.get('retry-after');
                 throw error;
             }
 
-            return await response.json();
+            if (attempt > 1) {
+                requestStats.recovered += 1;
+            }
+
+            return payload;
         } catch (error) {
+            lastError = error;
             const statusCode = error.statusCode ?? error.response?.statusCode;
-            const canRetry = attempt < MAX_REQUEST_ATTEMPTS && (!statusCode || statusCode >= 500 || [403, 408, 409, 425, 429].includes(statusCode));
+            const retryable = error.challenged || !statusCode || statusCode >= 500 || RETRYABLE_STATUS.has(statusCode);
 
-            if (!canRetry) {
-                throw error;
+            if (error.challenged) {
+                requestStats.blocked[profile] = (requestStats.blocked[profile] || 0) + 1;
             }
 
-            log.warning(`${label} failed, retrying`, { attempt, statusCode: statusCode || undefined });
-            await sleep(1000 * attempt);
+            if (!retryable || attempt >= MAX_REQUEST_ATTEMPTS) {
+                break;
+            }
+
+            // Rotate the TLS profile and the proxy IP together; either one alone can keep hitting the same block.
+            profileIndex += 1;
+            resetSession();
+            requestStats.retries += 1;
+
+            const retryAfterSeconds = Number(error.retryAfter);
+            const waitMs =
+                Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+                    ? Math.min(retryAfterSeconds * 1000, 10000)
+                    : Math.min(1000 * 2 ** (attempt - 1), 8000);
+
+            log.debug(`${label} retrying`, {
+                attempt,
+                statusCode: statusCode || undefined,
+                nextProfile: currentProfile(),
+                waitMs,
+            });
+            await sleep(waitMs + Math.floor(Math.random() * 400));
         }
     }
 
-    throw new Error(`${label} failed after retries`);
+    const exhausted = new Error(lastError?.message || `${label} failed after ${MAX_REQUEST_ATTEMPTS} attempts`);
+    exhausted.statusCode = lastError?.statusCode;
+    exhausted.challenged = Boolean(lastError?.challenged);
+    throw exhausted;
+};
+
+const logRequestHealth = () => {
+    if (!requestStats.requests) {
+        return;
+    }
+
+    const blocked = Object.entries(requestStats.blocked).filter(([, count]) => count > 0);
+    const health = {
+        requests: requestStats.requests,
+        retries: requestStats.retries,
+        recovered: requestStats.recovered,
+        activeProfile: currentProfile(),
+        blockedByProfile: blocked.length ? Object.fromEntries(blocked) : undefined,
+    };
+
+    if (requestStats.retries) {
+        log.info('Request health', health);
+    } else {
+        log.debug('Request health', health);
+    }
 };
 
 const getToolbarEntries = async (proxyConfiguration) => {
     if (!toolbarEntriesPromise) {
-        toolbarEntriesPromise = fetchJson(TOOLBAR_URL, proxyConfiguration, 'Toolbar metadata').then((response) => {
-            const entries = Array.isArray(response) ? response : [];
-            return entries
-                .filter((entry) => entry?.type === 'Automobile' && entry?.make && entry?.model)
-                .map((entry) => ({
-                    make: String(entry.make).trim(),
-                    model: String(entry.model).trim(),
-                    normalizedMake: normalizeKeywordToken(entry.make),
-                    normalizedModel: normalizeKeywordToken(entry.model),
-                }));
-        });
+        toolbarEntriesPromise = fetchJson(TOOLBAR_URL, proxyConfiguration, 'Toolbar metadata')
+            .catch((error) => {
+                toolbarEntriesPromise = undefined;
+                throw error;
+            })
+            .then((response) => {
+                const entries = Array.isArray(response) ? response : [];
+                return entries
+                    .filter((entry) => entry?.type === 'Automobile' && entry?.make && entry?.model)
+                    .map((entry) => ({
+                        make: String(entry.make).trim(),
+                        model: String(entry.model).trim(),
+                        normalizedMake: normalizeKeywordToken(entry.make),
+                        normalizedModel: normalizeKeywordToken(entry.model),
+                    }));
+            });
     }
 
     return toolbarEntriesPromise;
@@ -469,7 +562,9 @@ const chooseBestMatch = (candidates, keyword) => {
         return exact;
     }
 
-    const startsWith = candidates.filter((candidate) => keyword.startsWith(`${candidate.normalized} `) || keyword === candidate.normalized);
+    const startsWith = candidates.filter(
+        (candidate) => keyword.startsWith(`${candidate.normalized} `) || keyword === candidate.normalized,
+    );
     if (startsWith.length) {
         return startsWith.sort((left, right) => right.normalized.length - left.normalized.length)[0];
     }
@@ -585,9 +680,10 @@ try {
 
     let parsedUrl = parseBidCarsUrl(input.url);
     const effectiveKeyword = input.keyword || parsedUrl.derivedKeyword;
-    const needsKeywordInference = Boolean(effectiveKeyword)
-        && (parsedUrl.params.get('make') || 'All') === 'All'
-        && (parsedUrl.params.get('model') || 'All') === 'All';
+    const needsKeywordInference =
+        Boolean(effectiveKeyword) &&
+        (parsedUrl.params.get('make') || 'All') === 'All' &&
+        (parsedUrl.params.get('model') || 'All') === 'All';
 
     if (needsKeywordInference) {
         const inferredFilters = await inferFiltersFromKeyword(effectiveKeyword, proxyConfiguration);
@@ -618,13 +714,28 @@ try {
     const pendingItems = [];
     let savedCount = 0;
     let visitedPages = 0;
+    let partial = false;
     let currentPage = parsedUrl.initialPage;
     let nextPageUrl = buildSearchApiUrl(parsedUrl, currentPage);
 
     while (nextPageUrl && savedCount < runtimeInput.resultsWanted && visitedPages < runtimeInput.maxPages) {
         visitedPages += 1;
 
-        const response = await fetchJson(nextPageUrl, proxyConfiguration, `Search page ${currentPage}`);
+        let response;
+        try {
+            response = await fetchJson(nextPageUrl, proxyConfiguration, `Search page ${currentPage}`);
+        } catch (error) {
+            if (savedCount > 0) {
+                partial = true;
+                log.warning('Page fetch failed; returning partial results', {
+                    page: currentPage,
+                    savedCount,
+                    cause: error.message,
+                });
+                break;
+            }
+            throw error;
+        }
         const records = Array.isArray(response?.data) ? response.data : [];
 
         if (!records.length) {
@@ -634,7 +745,13 @@ try {
 
         let pageMatches = 0;
         for (const record of records) {
-            const listing = normalizeListing(record);
+            let listing;
+            try {
+                listing = normalizeListing(record);
+            } catch (error) {
+                log.debug('Skipped unparsable record', { page: currentPage, message: error.message });
+                continue;
+            }
             const uniqueKey = getUniqueListingKey(listing);
 
             if (!uniqueKey || seenKeys.has(uniqueKey) || !matchesListingFilters(listing, runtimeInput)) {
@@ -666,9 +783,8 @@ try {
             break;
         }
 
-        const fallbackNextPageUrl = records.length >= BATCH_SIZE
-            ? buildSearchApiUrl(parsedUrl, currentPage + 1)
-            : undefined;
+        const fallbackNextPageUrl =
+            records.length >= BATCH_SIZE ? buildSearchApiUrl(parsedUrl, currentPage + 1) : undefined;
 
         if (!response?.next_page_url && !fallbackNextPageUrl) {
             break;
@@ -697,14 +813,18 @@ try {
         hasKeyword: Boolean(runtimeInput.keyword),
         hasLocation: Boolean(runtimeInput.location),
         usedProxy: Boolean(proxyConfiguration),
+        partial,
     });
 } catch (error) {
     if ((error.statusCode ?? error.response?.statusCode) === 403) {
-        log.warning('Bid.cars challenged every attempt with Cloudflare (403). Retry the run or change the proxy group in the input.');
+        log.warning(
+            'Bid.cars challenged every attempt with Cloudflare (403). Retry the run, change the proxy group, or pin another impit profile with BIDCARS_BROWSER_PROFILES.',
+        );
     }
 
     log.exception(error, 'Bid.cars actor failed');
     process.exitCode = 1;
 } finally {
+    logRequestHealth();
     await Actor.exit({ exitCode: process.exitCode ?? 0 });
 }

@@ -9,7 +9,8 @@
             "type": "string",
             "description": "Bid.cars search results URL or direct API request URL. URL filters take priority when provided.",
             "editor": "textfield",
-            "prefill": "https://bid.cars/en/search/results?search-type=filters&status=All&type=Automobile&make=All&model=All&year-from=1900&year-to=2027&auction-type=All"
+            "prefill": "https://bid.cars/en/search/results?search-type=filters&status=All&type=Automobile&make=All&model=All&year-from=1900&year-to=2027&auction-type=All",
+            "default": "https://bid.cars/en/search/results?search-type=filters&status=All&type=Automobile&make=All&model=All&year-from=1900&year-to=2027&auction-type=All"
         },
         "keyword": {
             "title": "Keyword",
@@ -29,8 +30,7 @@
             "description": "Maximum number of listings to save.",
             "minimum": 1,
             "editor": "number",
-            "default": 20,
-            "prefill": 20
+            "default": 20
         },
         "max_pages": {
             "title": "Max pages",
@@ -38,25 +38,16 @@
             "description": "Maximum number of Bid.cars API pages to fetch.",
             "minimum": 1,
             "editor": "number",
-            "default": 2,
-            "prefill": 2
+            "default": 2
         },
         "proxyConfiguration": {
             "title": "Proxy configuration",
             "type": "object",
             "description": "Bid.cars blocks Apify datacenter IPs with a Cloudflare challenge, so Apify Residential proxy is the default. Replace it only if you have your own proxies.",
             "editor": "proxy",
-            "prefill": {
-                "useApifyProxy": true,
-                "apifyProxyGroups": [
-                    "RESIDENTIAL"
-                ]
-            },
             "default": {
                 "useApifyProxy": true,
-                "apifyProxyGroups": [
-                    "RESIDENTIAL"
-                ]
+                "apifyProxyGroups": ["RESIDENTIAL"]
             }
         }
     },
