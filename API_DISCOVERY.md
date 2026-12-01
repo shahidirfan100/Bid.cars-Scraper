@@ -154,3 +154,4 @@ Default ladder: `chrome, firefox144, chrome142, ios18, firefox158`. Legacy Chrom
 | 2026-12-01 | Profile matrix above | Cloudflare rejects Chrome 100-116 fingerprints | Ladder uses modern profiles only; env override added for diagnosis |
 | 2026-12-01 | Induced block: `BIDCARS_BROWSER_PROFILES=chrome100,chrome110,firefox144` | First two profiles challenged | Recovered on attempt 3 with no WARN lines; 3 requests, 2 retries, 1 recovered |
 | 2026-12-01 | Induced hard block: three challenged profiles | Every attempt challenged | Run exits 1 with a 403 message naming the profile lever; 4 requests, 3 retries |
+| 2026-12-01 | Cloud verification run `UcBVIRUlF0gzttihd` (build `0FR3jKEEMCelHO1Ea`, Residential proxy, 200 results): 6 requests, 2 retries, 1 recovered, blocked `chrome` and `firefox144`, finished on `chrome142` | Same input earlier logged two WARN retries per affected page | Run SUCCEEDED with 200 items in 9.8s and no WARN lines |
