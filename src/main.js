@@ -2,21 +2,22 @@ import { Actor, Dataset, log } from 'apify';
 import { Impit } from 'impit';
 
 const BASE_URL = 'https://bid.cars';
-const TOOLBAR_URL = `${BASE_URL}/app/search/toolbar/en`;
-const DEFAULT_SEARCH_PATH = '/app/search/request';
+const SEARCH_PATH = '/app/search/request';
+const ARCHIVED_SEARCH_PATH = '/app/search/archived/request';
+const RESULTS_PATH = '/en/search/results';
+const TOOLBAR_URL = BASE_URL + '/app/search/toolbar/en';
+
 const DEFAULT_RESULTS_WANTED = 20;
 const DEFAULT_MAX_PAGES = 2;
+const PAGE_SIZE = 50;
 const BATCH_SIZE = 50;
-const MAX_REQUEST_ATTEMPTS = 4;
-// Chrome 100-116 fingerprints are challenged by Cloudflare (403); the profiles below pass.
-const DEFAULT_BROWSER_PROFILES = ['chrome', 'firefox144', 'chrome142', 'ios18', 'firefox158'];
-const BROWSER_PROFILES = String(process.env.BIDCARS_BROWSER_PROFILES || '')
-    .split(',')
-    .map((profile) => profile.trim())
-    .filter(Boolean);
-const PROFILE_LADDER = BROWSER_PROFILES.length ? BROWSER_PROFILES : DEFAULT_BROWSER_PROFILES;
+const MAX_ATTEMPTS = 5;
+const REQUEST_TIMEOUT_MS = 15000;
+const RUN_BUDGET_MS = 180000;
+const MAX_RESULTS_WANTED = 1000;
+const MAX_PAGES_LIMIT = 100;
 const RETRYABLE_STATUS = new Set([403, 408, 409, 425, 429]);
-const SEARCH_TEXT_KEYS = ['keyword', 'query', 'q', 'search', 'text'];
+
 const DEFAULT_SEARCH_PARAMS = Object.freeze({
     'search-type': 'filters',
     status: 'All',
@@ -28,350 +29,450 @@ const DEFAULT_SEARCH_PARAMS = Object.freeze({
     'auction-type': 'All',
 });
 
-let toolbarEntriesPromise;
+// Chrome 100-116 fingerprints receive a Cloudflare challenge; these modern profiles pass.
+const BROWSER_PROFILES = (() => {
+    const fromEnv = String(process.env.BIDCARS_BROWSER_PROFILES || '')
+        .split(',')
+        .map((profile) => profile.trim())
+        .filter(Boolean);
+    return fromEnv.length ? fromEnv : ['chrome', 'firefox144', 'chrome142', 'ios18', 'firefox158'];
+})();
 
-const sleep = (ms) =>
-    new Promise((resolve) => {
-        setTimeout(resolve, ms);
-    });
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const hasObjectKeys = (value) => Boolean(value && typeof value === 'object' && Object.keys(value).length);
+const toInteger = (value, fallback, min, max) => {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return fallback;
+    return Math.min(max, Math.max(min, Math.floor(numeric)));
+};
 
-const cleanUrlCandidate = (value) => {
-    if (typeof value !== 'string') {
-        return '';
+const cleanSpace = (value) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+const lower = (value) => cleanSpace(value).toLowerCase();
+const tokenize = (value) => lower(value).replace(/[^a-z0-9]+/g, ' ').trim();
+const isObject = (value) => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+
+const parseJson = (text) => {
+    try {
+        return JSON.parse(text);
+    } catch {
+        return undefined;
     }
+};
 
-    let cleaned = value
+const cleanUrl = (value) =>
+    String(value == null ? '' : value)
+        .trim()
         .replace(/&amp;/gi, '&')
-        .replace(/[\u200B-\u200D\uFEFF]/g, ' ')
-        .trim();
-    if (!cleaned) {
-        return '';
-    }
-
-    const absoluteMatch = cleaned.match(/((?:https?:\/\/)?(?:www\.)?bid\.cars[^\s"'<>]*)/i);
-    const relativeMatch = cleaned.match(
-        /(\/(?:[a-z]{2}\/)?search\/results[^\s"'<>]*|\/app\/search\/(?:archived\/)?request[^\s"'<>]*)/i,
-    );
-
-    if (absoluteMatch) {
-        cleaned = absoluteMatch[1];
-    } else if (relativeMatch) {
-        cleaned = relativeMatch[1];
-    }
-
-    cleaned = cleaned.replace(/^["']|["']$/g, '').replace(/[)\],.;!?]+$/g, '');
-
-    if (cleaned.startsWith('//')) {
-        cleaned = `https:${cleaned}`;
-    }
-
-    if (!/^https?:\/\//i.test(cleaned) && /bid\.cars/i.test(cleaned)) {
-        cleaned = `https://${cleaned.replace(/^(?:https?:\/\/)?/i, '')}`;
-    }
-
-    if (cleaned.startsWith('/')) {
-        cleaned = `${BASE_URL}${cleaned}`;
-    }
-
-    return cleaned;
-};
-
-const firstNonEmptyUrl = (input) => {
-    const candidates = [
-        input.url,
-        input.startUrl,
-        Array.isArray(input.startUrls)
-            ? input.startUrls.find((value) => {
-                  if (typeof value === 'string') {
-                      return value.trim();
-                  }
-
-                  return typeof value?.url === 'string' && value.url.trim();
-              })
-            : undefined,
-    ].map((value) => {
-        if (typeof value === 'string') {
-            return cleanUrlCandidate(value);
-        }
-
-        if (typeof value?.url === 'string') {
-            return cleanUrlCandidate(value.url);
-        }
-
-        return '';
-    });
-
-    return candidates.find(Boolean) || '';
-};
-
-const normalizeText = (value) =>
-    String(value || '')
-        .toLowerCase()
-        .replace(/\s+/g, ' ')
-        .trim();
-const normalizeKeywordToken = (value) =>
-    normalizeText(value)
-        .replace(/[^a-z0-9]+/g, ' ')
+        .replace(/^["']|["']$/g, '')
         .trim();
 
-const normalizePositiveInteger = (value, fallback) => {
-    const numericValue = Number(value);
-    if (!Number.isFinite(numericValue) || numericValue < 1) {
-        return fallback;
-    }
-
-    return Math.floor(numericValue);
-};
-
-const sortObjectEntries = (object) =>
-    Object.entries(object || {}).sort(([left], [right]) => left.localeCompare(right, 'en'));
-
-const coerceBoolean = (value) => {
-    if (typeof value === 'boolean') {
+const firstValue = (...values) => {
+    for (const value of values) {
+        if (value === null || value === undefined) continue;
+        const text = String(value).trim();
+        if (!text || text === '---' || text.toLowerCase() === 'null') continue;
         return value;
     }
-
-    if (typeof value === 'number') {
-        return Boolean(value);
-    }
-
-    if (typeof value === 'string') {
-        const normalized = value.trim().toLowerCase();
-        if (normalized === 'true' || normalized === '1') {
-            return true;
-        }
-
-        if (normalized === 'false' || normalized === '0') {
-            return false;
-        }
-    }
-
     return undefined;
 };
 
-const pruneEmpty = (value) => {
-    if (value === null || value === undefined) {
-        return undefined;
-    }
+const numberOrUndefined = (value) => {
+    if (value === null || value === undefined || value === '') return undefined;
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? numeric : undefined;
+};
 
+const numberOrRaw = (value) => {
+    if (value === null || value === undefined || value === '') return undefined;
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? numeric : value;
+};
+
+const toBool = (value) => {
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'number') return value !== 0;
+    if (typeof value === 'string') {
+        const normalized = value.trim().toLowerCase();
+        if (normalized === 'true' || normalized === '1') return true;
+        if (normalized === 'false' || normalized === '0') return false;
+    }
+    return undefined;
+};
+
+const prune = (value) => {
+    if (value === null || value === undefined) return undefined;
     if (typeof value === 'string') {
         const trimmed = value.trim();
-        if (!trimmed || trimmed === '---' || trimmed.toLowerCase() === 'null') {
-            return undefined;
-        }
-
+        if (!trimmed || trimmed === '---' || trimmed.toLowerCase() === 'null') return undefined;
         return trimmed;
     }
-
     if (Array.isArray(value)) {
-        const cleanedArray = value.map(pruneEmpty).filter((item) => item !== undefined);
-        return cleanedArray.length ? cleanedArray : undefined;
+        const items = value.map(prune).filter((item) => item !== undefined);
+        return items.length ? items : undefined;
     }
-
-    if (typeof value === 'object') {
-        const cleanedEntries = Object.entries(value)
-            .map(([key, entryValue]) => [key, pruneEmpty(entryValue)])
+    if (isObject(value)) {
+        const entries = Object.entries(value)
+            .map(([key, entryValue]) => [key, prune(entryValue)])
             .filter(([, entryValue]) => entryValue !== undefined);
-
-        return cleanedEntries.length ? Object.fromEntries(cleanedEntries) : undefined;
+        return entries.length ? Object.fromEntries(entries) : undefined;
     }
-
     return value;
 };
 
 const extractYear = (title) => {
-    const yearMatch = String(title || '').match(/\b(19\d{2}|20\d{2})\b/);
-    return yearMatch ? Number(yearMatch[1]) : undefined;
+    const match = String(title || '').match(/\b(19\d{2}|20\d{2})\b/);
+    return match ? Number(match[1]) : undefined;
 };
 
-const buildLotUrl = ({ lot, tag }) => {
-    if (!lot) {
-        return undefined;
-    }
-
-    return tag ? `${BASE_URL}/en/lot/${lot}/${tag}` : `${BASE_URL}/en/lot/${lot}`;
+const buildLotUrl = (lot, tag) => {
+    if (!lot) return undefined;
+    return tag ? BASE_URL + '/en/lot/' + lot + '/' + tag : BASE_URL + '/en/lot/' + lot;
 };
 
-const collectImageUrls = (listing) => {
-    const imageUrls = [];
-    const imageSources = [listing?.img_large, listing?.img];
+const imageOrder = (left, right) => {
+    const a = Number(String(left).replace(/\D+/g, ''));
+    const b = Number(String(right).replace(/\D+/g, ''));
+    if (Number.isFinite(a) && Number.isFinite(b)) return a - b;
+    return String(left).localeCompare(String(right), 'en');
+};
 
-    for (const source of imageSources) {
-        for (const [, value] of sortObjectEntries(source || {})) {
-            if (typeof value === 'string' && value.trim()) {
-                const normalized = value.trim();
-                if (!imageUrls.includes(normalized)) {
-                    imageUrls.push(normalized);
-                }
-            }
+const collectImages = (record) => {
+    const seen = new Set();
+    const images = [];
+    for (const source of [record && record.img_large, record && record.img]) {
+        if (!isObject(source)) continue;
+        const entries = Object.entries(source).sort(([left], [right]) => imageOrder(left, right));
+        for (const [, value] of entries) {
+            const url = cleanSpace(value);
+            if (!url || !/^https?:\/\//i.test(url) || seen.has(url)) continue;
+            seen.add(url);
+            images.push(url);
         }
     }
-
-    return imageUrls;
+    return images;
 };
 
-const resolveRawInput = async () => (await Actor.getInput()) || {};
+const normalizeListing = (record) => {
+    if (!isObject(record)) return undefined;
+    const lot = firstValue(record.lot);
+    const vin = firstValue(record.vin);
+    const title = firstValue(record.name_long, record.name);
+    if (!lot && !vin && !title) return undefined;
 
-const normalizeProxyConfiguration = (value) => {
-    if (!hasObjectKeys(value)) {
-        return undefined;
-    }
+    const images = collectImages(record);
+    const normalized = {
+        title,
+        title_short: firstValue(record.name),
+        url: buildLotUrl(lot, firstValue(record.tag)),
+        lot,
+        tag: firstValue(record.tag),
+        vin,
+        year: extractYear(title),
+        location: firstValue(record.location),
+        seller: firstValue(record.seller_long, record.seller),
+        seller_code: firstValue(record.seller),
+        seller_trusted: toBool(record.seller_trusted),
+        search_status: firstValue(record.search_status),
+        status_code: numberOrRaw(record.status),
+        sold_before: toBool(record.sold_before),
+        loss_type: firstValue(record.loss_type),
+        primary_damage: firstValue(record.primary_damage),
+        start_code: firstValue(record.start_code),
+        start_code_color: firstValue(record.start_code_color),
+        odometer: numberOrUndefined(record.odometer),
+        odometer_label: numberOrUndefined(record.odometer_substr),
+        odometer_km_label: numberOrUndefined(record.odometer_km_substr),
+        sale_document: firstValue(record.sale_document_external, record.sale_document),
+        sale_document_raw: firstValue(record.sale_document),
+        sale_document_state: firstValue(record.sale_document_state),
+        sale_document_status: firstValue(record.sale_document_external_status),
+        sale_document_split: firstValue(record.sale_document_split),
+        title_has_lien: toBool(record.title_has_lien),
+        title_has_lien_code: numberOrUndefined(record.title_has_lien),
+        prebid_close_time: record.prebid_close_time_lang ? firstValue(record.prebid_close_time_lang.en) : undefined,
+        buy_now_close_time: firstValue(record.buy_now_close_time),
+        time_left_seconds: numberOrUndefined(record.time_left),
+        time_left_formatted: firstValue(record.time_left_formatted),
+        prebid_price: firstValue(record.prebid_price),
+        final_bid: firstValue(record.final_bid_formatted, record.final_bid),
+        final_bid_raw: firstValue(record.final_bid),
+        buy_now_price: firstValue(record.buy_now_price),
+        estimated_min: numberOrUndefined(record.estimated_min),
+        estimated_max: numberOrUndefined(record.estimated_max),
+        has_video: toBool(record.has_video),
+        video_url: firstValue(record.video_url),
+        has_360_view: toBool(record.has_360_view),
+        view_360_url: firstValue(record.view_360_url),
+        image_count: images.length || undefined,
+        images,
+        specs: record.specs
+            ? {
+                  key_info: firstValue(record.specs.key_info),
+                  transmission_code: numberOrRaw(record.specs.transmission),
+                  hybrid: toBool(record.specs.hybrid),
+                  fuel_type_code: numberOrRaw(record.specs.fuel_type),
+                  drive_type_code: numberOrRaw(record.specs.drive_type),
+                  engine: firstValue(record.specs.engine_rendered),
+              }
+            : undefined,
+    };
 
-    const useApifyProxy = coerceBoolean(value.useApifyProxy);
+    return prune(normalized) || {};
+};
+
+const normalizeProxy = (value) => {
+    if (!isObject(value)) return undefined;
+    const useApifyProxy =
+        value.useApifyProxy === true || value.useApifyProxy === 1 || value.useApifyProxy === 'true';
     const proxyUrls = Array.isArray(value.proxyUrls)
-        ? value.proxyUrls.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim())
+        ? value.proxyUrls.filter((url) => typeof url === 'string' && url.trim()).map((url) => url.trim())
         : [];
     const apifyProxyGroups = Array.isArray(value.apifyProxyGroups)
-        ? value.apifyProxyGroups.filter((item) => typeof item === 'string' && item.trim())
+        ? value.apifyProxyGroups.filter((group) => typeof group === 'string' && group.trim())
         : [];
-
-    if (!useApifyProxy && !proxyUrls.length) {
-        return undefined;
-    }
-
-    return pruneEmpty({
-        ...value,
-        useApifyProxy,
-        proxyUrls,
-        apifyProxyGroups,
-    });
+    if (!useApifyProxy && !proxyUrls.length) return undefined;
+    return { useApifyProxy, proxyUrls, apifyProxyGroups };
 };
 
-const normalizeInput = (input) => ({
-    url: firstNonEmptyUrl(input),
-    keyword: String(input.keyword || '').trim(),
-    location: String(input.location || '').trim(),
-    resultsWanted: normalizePositiveInteger(input.results_wanted, DEFAULT_RESULTS_WANTED),
-    maxPages: normalizePositiveInteger(input.max_pages, DEFAULT_MAX_PAGES),
-    proxyConfiguration: normalizeProxyConfiguration(input.proxyConfiguration),
+const normalizeInput = (raw) => ({
+    url: cleanUrl(raw.url),
+    keyword: cleanSpace(raw.keyword),
+    location: cleanSpace(raw.location),
+    resultsWanted: toInteger(raw.results_wanted, DEFAULT_RESULTS_WANTED, 1, MAX_RESULTS_WANTED),
+    maxPages: toInteger(raw.max_pages, DEFAULT_MAX_PAGES, 1, MAX_PAGES_LIMIT),
+    proxy: normalizeProxy(raw.proxyConfiguration),
 });
 
-const extractSearchTextFromParams = (searchParams) => {
-    for (const key of SEARCH_TEXT_KEYS) {
-        const value = searchParams.get(key);
-        if (typeof value === 'string' && value.trim()) {
-            return value.trim();
-        }
+const parseSearch = (inputUrl) => {
+    let parsed;
+    try {
+        parsed = new URL(inputUrl || BASE_URL, BASE_URL);
+    } catch {
+        parsed = new URL(BASE_URL);
     }
 
-    return '';
-};
-
-const parseBidCarsUrl = (inputUrl) => {
-    const parsedUrl = inputUrl ? new URL(cleanUrlCandidate(inputUrl), BASE_URL) : new URL(BASE_URL);
-    const searchParams = new URLSearchParams(parsedUrl.search);
-    const initialPage = normalizePositiveInteger(searchParams.get('page'), 1);
-    const derivedKeyword = extractSearchTextFromParams(searchParams);
-
-    searchParams.delete('page');
-    for (const key of SEARCH_TEXT_KEYS) {
-        searchParams.delete(key);
-    }
-
-    const normalizedParams = new URLSearchParams();
+    const params = new URLSearchParams(parsed.search);
+    const initialPage = toInteger(params.get('page'), 1, 1, MAX_PAGES_LIMIT);
+    params.delete('page');
     for (const [key, defaultValue] of Object.entries(DEFAULT_SEARCH_PARAMS)) {
-        normalizedParams.set(key, searchParams.get(key) || defaultValue);
+        if (!cleanSpace(params.get(key))) params.set(key, defaultValue);
     }
-
-    for (const [key, value] of searchParams.entries()) {
-        if (!normalizedParams.has(key) && value.trim()) {
-            normalizedParams.set(key, value);
-        }
-    }
-
-    const pathname = parsedUrl.pathname.includes('/archived/request')
-        ? '/app/search/archived/request'
-        : DEFAULT_SEARCH_PATH;
 
     return {
-        baseUrl: BASE_URL,
-        pathname,
-        params: normalizedParams,
+        pathname: parsed.pathname.includes('/archived/') ? ARCHIVED_SEARCH_PATH : SEARCH_PATH,
+        params,
         initialPage,
-        derivedKeyword,
     };
 };
 
-const buildSearchApiUrl = (parsedUrl, page) => {
-    const url = new URL(parsedUrl.pathname, parsedUrl.baseUrl);
-    const searchParams = new URLSearchParams(parsedUrl.params);
-
-    searchParams.set('page', String(page));
-    url.search = searchParams.toString();
-
-    return url.href;
+const pageUrl = (search, page) => {
+    const url = new URL(search.pathname, BASE_URL);
+    const params = new URLSearchParams(search.params);
+    params.set('page', String(page));
+    url.search = params.toString();
+    return url.toString();
 };
 
-const normalizeListing = (listing) => {
-    const imageUrls = collectImageUrls(listing);
-    const normalized = pruneEmpty({
-        title: listing?.name_long || listing?.name,
-        title_short: listing?.name,
-        url: buildLotUrl(listing),
-        lot: listing?.lot,
-        tag: listing?.tag,
-        vin: listing?.vin,
-        year: extractYear(listing?.name_long || listing?.name),
-        location: listing?.location,
-        seller: listing?.seller_long || listing?.seller,
-        seller_code: listing?.seller,
-        seller_trusted: coerceBoolean(listing?.seller_trusted),
-        search_status: listing?.search_status,
-        status_code: Number.isFinite(Number(listing?.status)) ? Number(listing.status) : listing?.status,
-        sold_before: coerceBoolean(listing?.sold_before),
-        loss_type: listing?.loss_type,
-        primary_damage: listing?.primary_damage,
-        start_code: listing?.start_code,
-        start_code_color: listing?.start_code_color,
-        odometer: Number.isFinite(Number(listing?.odometer)) ? Number(listing.odometer) : undefined,
-        odometer_label: listing?.odometer_substr,
-        odometer_km_label: listing?.odometer_km_substr,
-        sale_document: listing?.sale_document_external || listing?.sale_document,
-        sale_document_raw: listing?.sale_document,
-        sale_document_state: listing?.sale_document_state,
-        sale_document_status: listing?.sale_document_external_status,
-        sale_document_split: listing?.sale_document_split,
-        title_has_lien: coerceBoolean(listing?.title_has_lien),
-        title_has_lien_code: Number.isFinite(Number(listing?.title_has_lien))
-            ? Number(listing.title_has_lien)
-            : undefined,
-        prebid_close_time: listing?.prebid_close_time_lang?.en,
-        buy_now_close_time: listing?.buy_now_close_time,
-        time_left_seconds: Number.isFinite(Number(listing?.time_left)) ? Number(listing.time_left) : undefined,
-        time_left_formatted: listing?.time_left_formatted,
-        prebid_price: listing?.prebid_price,
-        final_bid: listing?.final_bid_formatted || listing?.final_bid,
-        final_bid_raw: listing?.final_bid,
-        buy_now_price: listing?.buy_now_price,
-        estimated_min: Number.isFinite(Number(listing?.estimated_min)) ? Number(listing.estimated_min) : undefined,
-        estimated_max: Number.isFinite(Number(listing?.estimated_max)) ? Number(listing.estimated_max) : undefined,
-        has_video: coerceBoolean(listing?.has_video),
-        video_url: listing?.video_url,
-        has_360_view: coerceBoolean(listing?.has_360_view),
-        view_360_url: listing?.view_360_url,
-        image_count: imageUrls.length || undefined,
-        images: imageUrls,
-        specs: {
-            key_info: listing?.specs?.key_info,
-            transmission_code: listing?.specs?.transmission,
-            hybrid: coerceBoolean(listing?.specs?.hybrid),
-            fuel_type_code: listing?.specs?.fuel_type,
-            drive_type_code: listing?.specs?.drive_type,
-            engine: listing?.specs?.engine_rendered,
+const refererFor = (search) => {
+    const url = new URL(RESULTS_PATH, BASE_URL);
+    const params = new URLSearchParams(search.params);
+    params.delete('page');
+    url.search = params.toString();
+    return url.toString();
+};
+
+const stats = { requests: 0, retries: 0, recovered: 0, blocked: {} };
+let profileIndex = 0;
+let session = null;
+let sessionCount = 0;
+
+const activeProfile = () => BROWSER_PROFILES[profileIndex % BROWSER_PROFILES.length];
+
+const rotateProfile = () => {
+    profileIndex += 1;
+    session = null;
+};
+
+const getSession = async (proxy) => {
+    if (session) return session;
+    sessionCount += 1;
+    const profile = activeProfile();
+    // A new proxy session gives a new exit IP; the profile gives a new TLS fingerprint.
+    const proxyUrl = proxy ? await proxy.newUrl('bidcars-' + Date.now().toString(36) + '-' + sessionCount) : undefined;
+    session = { client: new Impit({ browser: profile, proxyUrl, timeout: REQUEST_TIMEOUT_MS }), profile };
+    return session;
+};
+
+const attemptFetch = async (url, proxy, referer) => {
+    const active = await getSession(proxy);
+    stats.requests += 1;
+    const response = await active.client.fetch(url, {
+        headers: {
+            accept: '*/*',
+            'x-requested-with': 'XMLHttpRequest',
+            referer,
         },
     });
+    const text = await response.text();
+    const data = parseJson(text);
 
-    return normalized || {};
+    if (!response.ok || data === undefined) {
+        const error = new Error(response.ok ? 'Cloudflare challenge page instead of JSON' : 'HTTP ' + response.status);
+        error.status = response.status;
+        error.blocked = response.ok || response.status === 403;
+        error.retryAfter = response.headers.get('retry-after');
+        error.profile = active.profile;
+        throw error;
+    }
+
+    return data;
 };
 
-const matchesListingFilters = (listing, input) => {
-    const keyword = normalizeKeywordToken(input.keyword);
-    const location = normalizeText(input.location);
+const fetchJson = async (url, proxy, referer, label) => {
+    let lastError;
 
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+        try {
+            const data = await attemptFetch(url, proxy, referer);
+            if (attempt > 1) stats.recovered += 1;
+            return data;
+        } catch (error) {
+            lastError = error;
+            const status = error.status;
+            const retryable = error.blocked || !status || status >= 500 || RETRYABLE_STATUS.has(status);
+
+            if (error.blocked) {
+                const profile = error.profile || activeProfile();
+                stats.blocked[profile] = (stats.blocked[profile] || 0) + 1;
+            }
+
+            if (!retryable || attempt >= MAX_ATTEMPTS) break;
+
+            rotateProfile();
+            stats.retries += 1;
+
+            const retryAfterSeconds = Number(error.retryAfter);
+            const waitMs =
+                Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+                    ? Math.min(retryAfterSeconds * 1000, 10000)
+                    : Math.min(1000 * 2 ** (attempt - 1), 8000);
+
+            log.debug(label + ' retry', {
+                attempt,
+                status: status || undefined,
+                nextProfile: activeProfile(),
+                waitMs,
+            });
+            await sleep(waitMs + Math.floor(Math.random() * 400));
+        }
+    }
+
+    const error = new Error(lastError && lastError.message ? lastError.message : 'request failed');
+    error.status = lastError && lastError.status;
+    error.blocked = Boolean(lastError && lastError.blocked);
+    throw error;
+};
+
+const logRequestHealth = () => {
+    if (!stats.requests) return;
+    const blocked = Object.entries(stats.blocked).filter(([, count]) => count > 0);
+    const health = {
+        requests: stats.requests,
+        retries: stats.retries,
+        recovered: stats.recovered,
+        activeProfile: activeProfile(),
+        blockedByProfile: blocked.length ? Object.fromEntries(blocked) : undefined,
+    };
+    if (stats.retries) {
+        log.info('Request health', health);
+    } else {
+        log.debug('Request health', health);
+    }
+};
+
+let toolbarPromise;
+const getToolbarEntries = (proxy, referer) => {
+    if (!toolbarPromise) {
+        toolbarPromise = fetchJson(TOOLBAR_URL, proxy, referer, 'Toolbar')
+            .then((data) => (Array.isArray(data) ? data : []))
+            .then((entries) => entries.filter((entry) => entry && entry.type === 'Automobile' && entry.make && entry.model))
+            .catch((error) => {
+                toolbarPromise = undefined;
+                throw error;
+            });
+    }
+    return toolbarPromise;
+};
+
+const pickBest = (candidates, target) => {
+    if (!candidates.length) return undefined;
+    const exact = candidates.find((candidate) => candidate.normalized === target);
+    if (exact) return exact;
+    const prefix = candidates.filter(
+        (candidate) => target === candidate.normalized || target.startsWith(candidate.normalized + ' '),
+    );
+    if (prefix.length) return prefix.sort((left, right) => right.normalized.length - left.normalized.length)[0];
+    const within = candidates.filter((candidate) => target.includes(candidate.normalized));
+    if (within.length) return within.sort((left, right) => right.normalized.length - left.normalized.length)[0];
+    return candidates
+        .filter((candidate) => candidate.normalized.includes(target))
+        .sort((left, right) => left.normalized.length - right.normalized.length)[0];
+};
+
+const inferFilters = (entries, keyword) => {
+    const target = tokenize(keyword);
+    if (!target) return undefined;
+
+    const makes = [...new Set(entries.map((entry) => cleanSpace(entry.make)))]
+        .filter(Boolean)
+        .map((make) => ({ make, normalized: tokenize(make) }));
+    const matchedMake = pickBest(makes, target);
+
+    if (matchedMake) {
+        const remainder = tokenize(target.replace(matchedMake.normalized, ' '));
+        if (!remainder) return { make: matchedMake.make, model: 'All' };
+        const models = entries
+            .filter((entry) => tokenize(entry.make) === matchedMake.normalized)
+            .map((entry) => ({ model: cleanSpace(entry.model), normalized: tokenize(entry.model) }));
+        const matchedModel = pickBest(models, remainder);
+        return { make: matchedMake.make, model: matchedModel ? matchedModel.model : 'All' };
+    }
+
+    const models = entries.map((entry) => ({
+        make: cleanSpace(entry.make),
+        model: cleanSpace(entry.model),
+        normalized: tokenize(entry.model),
+    }));
+    const matchedModel = pickBest(models, target);
+    return matchedModel ? { make: matchedModel.make, model: matchedModel.model } : undefined;
+};
+
+const applyInferredFilters = (search, inferred) => {
+    if (!inferred || !inferred.make) return search;
+    const params = new URLSearchParams(search.params);
+    if ((params.get('make') || 'All') === 'All') params.set('make', inferred.make);
+    if (inferred.model && inferred.model !== 'All' && (params.get('model') || 'All') === 'All') {
+        params.set('model', inferred.model);
+    }
+    return { pathname: search.pathname, params, initialPage: search.initialPage };
+};
+
+const inferFiltersSafely = async (keyword, proxy, referer) => {
+    try {
+        const entries = await getToolbarEntries(proxy, referer);
+        return inferFilters(entries, keyword);
+    } catch (error) {
+        log.warning('Keyword filter lookup failed; continuing with keyword post-filter only', {
+            cause: error.message,
+        });
+        return undefined;
+    }
+};
+
+const matchesFilters = (listing, input) => {
+    const keyword = tokenize(input.keyword);
     if (keyword) {
-        const haystack = normalizeKeywordToken(
+        const haystack = tokenize(
             [
                 listing.title,
                 listing.title_short,
@@ -385,361 +486,113 @@ const matchesListingFilters = (listing, input) => {
                 listing.sale_document,
             ].join(' '),
         );
-
-        if (!haystack.includes(keyword) && !keyword.split(' ').every((token) => haystack.includes(token))) {
-            return false;
-        }
+        const tokens = keyword.split(' ');
+        if (!haystack.includes(keyword) && !tokens.every((token) => haystack.includes(token))) return false;
     }
 
-    if (location) {
-        const listingLocation = normalizeText(listing.location);
-        if (!listingLocation.includes(location)) {
-            return false;
-        }
-    }
+    const location = lower(input.location);
+    if (location && !lower(listing.location).includes(location)) return false;
 
     return true;
 };
 
-const getUniqueListingKey = (listing) => listing.lot || listing.vin || listing.url || listing.tag || '';
-
-const requestStats = { requests: 0, retries: 0, recovered: 0, blocked: {} };
-let profileIndex = 0;
-let sessionClient;
-let sessionProfile;
-let proxySessionCount = 0;
-
-const currentProfile = () => PROFILE_LADDER[profileIndex % PROFILE_LADDER.length];
-
-const resetSession = () => {
-    sessionClient = undefined;
-    sessionProfile = undefined;
-};
-
-const getSessionClient = async (proxyConfiguration, profile) => {
-    if (sessionClient && sessionProfile === profile) {
-        return sessionClient;
-    }
-
-    proxySessionCount += 1;
-    // One client per proxy session keeps cookies and the exit IP; a new session id rotates the IP after a block.
-    const proxyUrl = proxyConfiguration ? await proxyConfiguration.newUrl(`bidcars${proxySessionCount}`) : undefined;
-    sessionClient = new Impit({ browser: profile, proxyUrl, timeout: 30000 });
-    sessionProfile = profile;
-    return sessionClient;
-};
-
-const parseJsonBody = (body) => {
-    try {
-        return JSON.parse(body);
-    } catch {
-        return undefined;
-    }
-};
-
-const fetchJson = async (url, proxyConfiguration, label = 'Request') => {
-    let lastError;
-
-    for (let attempt = 1; attempt <= MAX_REQUEST_ATTEMPTS; attempt += 1) {
-        const profile = currentProfile();
+const ensureProxy = async (config) => {
+    if (config) {
         try {
-            const client = await getSessionClient(proxyConfiguration, profile);
-            requestStats.requests += 1;
-            const response = await client.fetch(url, {
-                headers: { referer: 'https://bid.cars/en/search/results' },
-            });
-            const payload = parseJsonBody(await response.text());
-
-            // Cloudflare also answers 200 with an HTML challenge, so a non-JSON body counts as a block.
-            if (!response.ok || payload === undefined) {
-                const error = new Error(
-                    response.ok
-                        ? `${label} returned a non-JSON body (Cloudflare challenge)`
-                        : `${label} returned status ${response.status}`,
-                );
-                error.statusCode = response.status;
-                error.challenged = response.status === 403 || payload === undefined;
-                error.retryAfter = response.headers.get('retry-after');
-                throw error;
-            }
-
-            if (attempt > 1) {
-                requestStats.recovered += 1;
-            }
-
-            return payload;
+            return await Actor.createProxyConfiguration(config);
         } catch (error) {
-            lastError = error;
-            const statusCode = error.statusCode ?? error.response?.statusCode;
-            const retryable = error.challenged || !statusCode || statusCode >= 500 || RETRYABLE_STATUS.has(statusCode);
-
-            if (error.challenged) {
-                requestStats.blocked[profile] = (requestStats.blocked[profile] || 0) + 1;
-            }
-
-            if (!retryable || attempt >= MAX_REQUEST_ATTEMPTS) {
-                break;
-            }
-
-            // Rotate the TLS profile and the proxy IP together; either one alone can keep hitting the same block.
-            profileIndex += 1;
-            resetSession();
-            requestStats.retries += 1;
-
-            const retryAfterSeconds = Number(error.retryAfter);
-            const waitMs =
-                Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
-                    ? Math.min(retryAfterSeconds * 1000, 10000)
-                    : Math.min(1000 * 2 ** (attempt - 1), 8000);
-
-            log.debug(`${label} retrying`, {
-                attempt,
-                statusCode: statusCode || undefined,
-                nextProfile: currentProfile(),
-                waitMs,
-            });
-            await sleep(waitMs + Math.floor(Math.random() * 400));
+            log.warning('Proxy configuration failed; continuing without proxy', { cause: error.message });
+            return undefined;
         }
     }
 
-    const exhausted = new Error(lastError?.message || `${label} failed after ${MAX_REQUEST_ATTEMPTS} attempts`);
-    exhausted.statusCode = lastError?.statusCode;
-    exhausted.challenged = Boolean(lastError?.challenged);
-    throw exhausted;
-};
+    if (!Actor.isAtHome()) return undefined;
 
-const logRequestHealth = () => {
-    if (!requestStats.requests) {
-        return;
-    }
-
-    const blocked = Object.entries(requestStats.blocked).filter(([, count]) => count > 0);
-    const health = {
-        requests: requestStats.requests,
-        retries: requestStats.retries,
-        recovered: requestStats.recovered,
-        activeProfile: currentProfile(),
-        blockedByProfile: blocked.length ? Object.fromEntries(blocked) : undefined,
-    };
-
-    if (requestStats.retries) {
-        log.info('Request health', health);
-    } else {
-        log.debug('Request health', health);
-    }
-};
-
-const getToolbarEntries = async (proxyConfiguration) => {
-    if (!toolbarEntriesPromise) {
-        toolbarEntriesPromise = fetchJson(TOOLBAR_URL, proxyConfiguration, 'Toolbar metadata')
-            .catch((error) => {
-                toolbarEntriesPromise = undefined;
-                throw error;
-            })
-            .then((response) => {
-                const entries = Array.isArray(response) ? response : [];
-                return entries
-                    .filter((entry) => entry?.type === 'Automobile' && entry?.make && entry?.model)
-                    .map((entry) => ({
-                        make: String(entry.make).trim(),
-                        model: String(entry.model).trim(),
-                        normalizedMake: normalizeKeywordToken(entry.make),
-                        normalizedModel: normalizeKeywordToken(entry.model),
-                    }));
-            });
-    }
-
-    return toolbarEntriesPromise;
-};
-
-const chooseBestMatch = (candidates, keyword) => {
-    if (!candidates.length) {
+    // Bid.cars answers 403 to datacenter IPs, so an unproxied cloud run cannot work.
+    log.warning('No proxy configured; using Apify Residential proxy because Bid.cars blocks datacenter IPs.');
+    try {
+        return await Actor.createProxyConfiguration({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] });
+    } catch (error) {
+        log.warning('Residential proxy could not be created; continuing without proxy', { cause: error.message });
         return undefined;
     }
-
-    const exact = candidates.find((candidate) => candidate.normalized === keyword);
-    if (exact) {
-        return exact;
-    }
-
-    const startsWith = candidates.filter(
-        (candidate) => keyword.startsWith(`${candidate.normalized} `) || keyword === candidate.normalized,
-    );
-    if (startsWith.length) {
-        return startsWith.sort((left, right) => right.normalized.length - left.normalized.length)[0];
-    }
-
-    const contains = candidates.filter((candidate) => keyword.includes(candidate.normalized));
-    if (contains.length) {
-        return contains.sort((left, right) => right.normalized.length - left.normalized.length)[0];
-    }
-
-    const modelContainsKeyword = candidates.filter((candidate) => candidate.normalized.includes(keyword));
-    return modelContainsKeyword.sort((left, right) => left.normalized.length - right.normalized.length)[0];
 };
 
-const inferFiltersFromKeyword = async (keyword, proxyConfiguration) => {
-    const normalizedKeyword = normalizeKeywordToken(keyword);
-    if (!normalizedKeyword) {
-        return undefined;
-    }
-
-    const toolbarEntries = await getToolbarEntries(proxyConfiguration);
-    const makeMap = new Map();
-
-    for (const entry of toolbarEntries) {
-        if (!makeMap.has(entry.make)) {
-            makeMap.set(entry.make, []);
-        }
-
-        makeMap.get(entry.make).push(entry);
-    }
-
-    const makeCandidates = [...makeMap.keys()].map((make) => ({ make, normalized: normalizeKeywordToken(make) }));
-    const matchedMake = chooseBestMatch(makeCandidates, normalizedKeyword);
-
-    if (matchedMake) {
-        const remainder = normalizeKeywordToken(normalizedKeyword.replace(matchedMake.normalized, ' '));
-        const modelsForMake = makeMap.get(matchedMake.make) || [];
-        if (!remainder) {
-            return { make: matchedMake.make, model: 'All' };
-        }
-
-        const modelCandidates = modelsForMake.map((entry) => ({ ...entry, normalized: entry.normalizedModel }));
-        const matchedModel = chooseBestMatch(modelCandidates, remainder);
-
-        return {
-            make: matchedMake.make,
-            model: matchedModel?.model || 'All',
-        };
-    }
-
-    const directModelCandidates = toolbarEntries.map((entry) => ({ ...entry, normalized: entry.normalizedModel }));
-    const directModel = chooseBestMatch(directModelCandidates, normalizedKeyword);
-    if (directModel) {
-        return {
-            make: directModel.make,
-            model: directModel.model,
-        };
-    }
-
-    return undefined;
-};
-
-const applyKeywordFiltersToParsedUrl = (parsedUrl, inferredFilters) => {
-    if (!inferredFilters?.make) {
-        return parsedUrl;
-    }
-
-    const params = new URLSearchParams(parsedUrl.params);
-    const existingMake = params.get('make') || 'All';
-    const existingModel = params.get('model') || 'All';
-
-    if (existingMake === 'All') {
-        params.set('make', inferredFilters.make);
-    }
-
-    if (inferredFilters.model && inferredFilters.model !== 'All') {
-        const finalMake = params.get('make') || inferredFilters.make;
-        if (existingModel === 'All' && finalMake === inferredFilters.make) {
-            params.set('model', inferredFilters.model);
-        }
-    }
-
-    return { ...parsedUrl, params };
-};
-
-const ensureProxyConfiguration = async (proxyConfiguration) => {
-    if (proxyConfiguration || !Actor.isAtHome()) {
-        return proxyConfiguration;
-    }
-
-    // Cloudflare answers 403 to Apify datacenter IPs, so unproxied cloud runs cannot work.
-    log.warning('No proxy configured. Using Apify Residential proxy, which Bid.cars requires from cloud IPs.');
-    return Actor.createProxyConfiguration({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] });
-};
-
-const flushPendingItems = async (pendingItems) => {
-    if (!pendingItems.length) {
-        return 0;
-    }
-
-    const itemsToPush = pendingItems.splice(0, pendingItems.length);
-    await Dataset.pushData(itemsToPush);
-    return itemsToPush.length;
+const flush = async (pending) => {
+    if (!pending.length) return 0;
+    const items = pending.splice(0, pending.length);
+    await Dataset.pushData(items);
+    return items.length;
 };
 
 await Actor.init();
 
 try {
-    const rawInput = await resolveRawInput();
-    const input = normalizeInput(rawInput);
-    const proxyConfiguration = await ensureProxyConfiguration(
-        input.proxyConfiguration ? await Actor.createProxyConfiguration(input.proxyConfiguration) : undefined,
-    );
+    const input = normalizeInput((await Actor.getInput()) || {});
+    const proxy = await ensureProxy(input.proxy);
 
-    let parsedUrl = parseBidCarsUrl(input.url);
-    const effectiveKeyword = input.keyword || parsedUrl.derivedKeyword;
-    const needsKeywordInference =
-        Boolean(effectiveKeyword) &&
-        (parsedUrl.params.get('make') || 'All') === 'All' &&
-        (parsedUrl.params.get('model') || 'All') === 'All';
+    let search = parseSearch(input.url);
+    const referer = refererFor(search);
 
-    if (needsKeywordInference) {
-        const inferredFilters = await inferFiltersFromKeyword(effectiveKeyword, proxyConfiguration);
-        if (inferredFilters?.make) {
-            parsedUrl = applyKeywordFiltersToParsedUrl(parsedUrl, inferredFilters);
-            log.info('Applied keyword search filters', {
-                make: inferredFilters.make,
-                model: inferredFilters.model !== 'All' ? inferredFilters.model : undefined,
+    if (input.keyword && (search.params.get('make') || 'All') === 'All' && (search.params.get('model') || 'All') === 'All') {
+        const inferred = await inferFiltersSafely(input.keyword, proxy, referer);
+        if (inferred) {
+            search = applyInferredFilters(search, inferred);
+            log.info('Applied keyword filters', {
+                make: inferred.make,
+                model: inferred.model !== 'All' ? inferred.model : undefined,
             });
         }
     }
 
-    const runtimeInput = {
-        ...input,
-        keyword: effectiveKeyword,
-    };
-
     log.info('Starting Bid.cars scrape', {
-        hasUrl: Boolean(runtimeInput.url),
-        hasKeyword: Boolean(runtimeInput.keyword),
-        hasLocation: Boolean(runtimeInput.location),
-        resultsWanted: runtimeInput.resultsWanted,
-        maxPages: runtimeInput.maxPages,
-        usedProxy: Boolean(proxyConfiguration),
+        hasUrl: Boolean(input.url),
+        hasKeyword: Boolean(input.keyword),
+        hasLocation: Boolean(input.location),
+        resultsWanted: input.resultsWanted,
+        maxPages: input.maxPages,
+        usedProxy: Boolean(proxy),
     });
 
-    const seenKeys = new Set();
-    const pendingItems = [];
+    const seen = new Set();
+    const pending = [];
+    const startedAt = Date.now();
     let savedCount = 0;
     let visitedPages = 0;
     let partial = false;
-    let currentPage = parsedUrl.initialPage;
-    let nextPageUrl = buildSearchApiUrl(parsedUrl, currentPage);
+    let page = search.initialPage;
+    let url = pageUrl(search, page);
 
-    while (nextPageUrl && savedCount < runtimeInput.resultsWanted && visitedPages < runtimeInput.maxPages) {
+    while (url && savedCount < input.resultsWanted && visitedPages < input.maxPages) {
+        if (Date.now() - startedAt > RUN_BUDGET_MS) {
+            partial = true;
+            log.warning('Run time budget reached; returning partial results', { savedCount, visitedPages });
+            break;
+        }
+
         visitedPages += 1;
-
         let response;
         try {
-            response = await fetchJson(nextPageUrl, proxyConfiguration, `Search page ${currentPage}`);
+            response = await fetchJson(url, proxy, referer, 'Page ' + page);
         } catch (error) {
             if (savedCount > 0) {
                 partial = true;
-                log.warning('Page fetch failed; returning partial results', {
-                    page: currentPage,
-                    savedCount,
-                    cause: error.message,
-                });
+                log.warning('Page failed; keeping saved results', { page, savedCount, cause: error.message });
                 break;
             }
             throw error;
         }
-        const records = Array.isArray(response?.data) ? response.data : [];
 
+        const records = Array.isArray(response && response.data) ? response.data : [];
         if (!records.length) {
-            log.warning('Search page returned no records', { page: currentPage });
+            if (response && typeof response === 'object' && !('data' in response)) {
+                log.warning('Response shape changed: data[] is missing', {
+                    page,
+                    keys: Object.keys(response).slice(0, 10),
+                });
+            } else {
+                log.warning('Page returned no records', { page });
+            }
             break;
         }
 
@@ -749,79 +602,70 @@ try {
             try {
                 listing = normalizeListing(record);
             } catch (error) {
-                log.debug('Skipped unparsable record', { page: currentPage, message: error.message });
-                continue;
-            }
-            const uniqueKey = getUniqueListingKey(listing);
-
-            if (!uniqueKey || seenKeys.has(uniqueKey) || !matchesListingFilters(listing, runtimeInput)) {
+                log.debug('Skipped unparsable record', { page, message: error.message });
                 continue;
             }
 
-            seenKeys.add(uniqueKey);
-            pendingItems.push(listing);
+            const key = listing && (listing.lot || listing.vin || listing.url);
+            if (!key || seen.has(key) || !matchesFilters(listing, input)) continue;
+
+            seen.add(key);
+            pending.push(listing);
             pageMatches += 1;
 
-            if (pendingItems.length >= BATCH_SIZE || savedCount + pendingItems.length >= runtimeInput.resultsWanted) {
-                savedCount += await flushPendingItems(pendingItems);
+            if (pending.length >= BATCH_SIZE || savedCount + pending.length >= input.resultsWanted) {
+                savedCount += await flush(pending);
             }
+            if (savedCount >= input.resultsWanted) break;
+        }
 
-            if (savedCount >= runtimeInput.resultsWanted) {
-                break;
+        if (visitedPages === 1 || visitedPages % 5 === 0 || savedCount >= input.resultsWanted) {
+            log.info('Progress update', { visitedPages, pageMatches, savedCount });
+        }
+
+        if (savedCount >= input.resultsWanted || visitedPages >= input.maxPages) break;
+
+        const nextUrl =
+            response && typeof response.next_page_url === 'string' && response.next_page_url.startsWith(BASE_URL + '/app/search/')
+                ? response.next_page_url
+                : undefined;
+        if (!nextUrl && records.length < PAGE_SIZE) break;
+
+        let nextPage = page + 1;
+        if (nextUrl) {
+            try {
+                nextPage = toInteger(new URL(nextUrl).searchParams.get('page'), page + 1, 1, MAX_PAGES_LIMIT);
+            } catch {
+                nextPage = page + 1;
             }
         }
-
-        if (visitedPages === 1 || visitedPages % 5 === 0 || savedCount >= runtimeInput.resultsWanted) {
-            log.info('Progress update', {
-                visitedPages,
-                pageMatches,
-                savedCount,
-            });
-        }
-
-        if (savedCount >= runtimeInput.resultsWanted || visitedPages >= runtimeInput.maxPages) {
-            break;
-        }
-
-        const fallbackNextPageUrl =
-            records.length >= BATCH_SIZE ? buildSearchApiUrl(parsedUrl, currentPage + 1) : undefined;
-
-        if (!response?.next_page_url && !fallbackNextPageUrl) {
-            break;
-        }
-
-        currentPage += 1;
-        nextPageUrl = response?.next_page_url || fallbackNextPageUrl;
+        page = nextPage;
+        url = nextUrl || pageUrl(search, page);
     }
 
-    if (pendingItems.length) {
-        savedCount += await flushPendingItems(pendingItems);
-    }
+    if (pending.length) savedCount += await flush(pending);
 
     if (!savedCount) {
-        log.warning('No listings matched the provided filters', {
+        log.warning('No listings matched the filters', {
             visitedPages,
-            hasKeyword: Boolean(runtimeInput.keyword),
-            hasLocation: Boolean(runtimeInput.location),
+            hasKeyword: Boolean(input.keyword),
+            hasLocation: Boolean(input.location),
         });
     }
 
     log.info('Finished Bid.cars scrape', {
         savedCount,
         visitedPages,
-        resultsWanted: runtimeInput.resultsWanted,
-        hasKeyword: Boolean(runtimeInput.keyword),
-        hasLocation: Boolean(runtimeInput.location),
-        usedProxy: Boolean(proxyConfiguration),
+        resultsWanted: input.resultsWanted,
+        hasKeyword: Boolean(input.keyword),
+        hasLocation: Boolean(input.location),
+        usedProxy: Boolean(proxy),
         partial,
     });
 } catch (error) {
-    if ((error.statusCode ?? error.response?.statusCode) === 403) {
-        log.warning(
-            'Bid.cars challenged every attempt with Cloudflare (403). Retry the run, change the proxy group, or pin another impit profile with BIDCARS_BROWSER_PROFILES.',
-        );
+    if (error.blocked || error.status === 403) {
+        log.warning('Bid.cars blocked every attempt. Retry the run, change the proxy group, or set BIDCARS_BROWSER_PROFILES.');
     }
-
     log.exception(error, 'Bid.cars actor failed');
     process.exitCode = 1;
 } finally {
