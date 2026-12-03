@@ -11,9 +11,9 @@ const DEFAULT_RESULTS_WANTED = 20;
 const DEFAULT_MAX_PAGES = 2;
 const PAGE_SIZE = 50;
 const BATCH_SIZE = 50;
-const MAX_ATTEMPTS = 5;
+const MAX_ATTEMPTS = 10;
 const REQUEST_TIMEOUT_MS = 15000;
-const RUN_BUDGET_MS = 180000;
+const RUN_BUDGET_MS = 200000;
 const MAX_RESULTS_WANTED = 1000;
 const MAX_PAGES_LIMIT = 100;
 const RETRYABLE_STATUS = new Set([403, 408, 409, 425, 429]);
@@ -332,10 +332,11 @@ const attemptFetch = async (url, proxy, referer) => {
     return data;
 };
 
-const fetchJson = async (url, proxy, referer, label) => {
+const fetchJson = async (url, proxy, referer, label, deadline) => {
     let lastError;
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+        if (Date.now() > deadline) break;
         try {
             const data = await attemptFetch(url, proxy, referer);
             if (attempt > 1) stats.recovered += 1;
@@ -360,6 +361,8 @@ const fetchJson = async (url, proxy, referer, label) => {
                 Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
                     ? Math.min(retryAfterSeconds * 1000, 10000)
                     : Math.min(1000 * 2 ** (attempt - 1), 8000);
+
+            if (Date.now() + waitMs > deadline) break;
 
             log.debug(`${label} retry`, {
                 attempt,
@@ -550,6 +553,9 @@ try {
 } catch (error) {
     if (error.blocked || error.status === 403) {
         log.warning('Bid.cars blocked every attempt. Retry the run, change the proxy group, or set BIDCARS_BROWSER_PROFILES.');
+    }
+    if (/CONNECT tunnel|proxy/i.test(error.message || '')) {
+        log.warning('The proxy connection failed repeatedly. Retry the run or change the proxy group.');
     }
     log.exception(error, 'Bid.cars actor failed');
     process.exitCode = 1;
