@@ -64,6 +64,17 @@ First record (values shortened):
 | `status=Live&auction-type=IAAI` | 200, 0 records (valid empty result) |
 | Non-search URL | Falls back to the default broad search |
 
+### Cloud URL matrix (build 1.0.9, 2026-12-03)
+
+| Case | Records | Requests | Retries | Result |
+|---|---:|---:|---:|---|
+| Broad search | 5 | 2 | 1 | Pass |
+| Filtered make/model/status/year | 5 | 12 | 11 | Pass |
+| Archived search | 5 | 4 | 3 | Pass |
+| Direct API URL with `page=2` | 5 | 2 | 1 | Pass |
+| `status=Live&auction-type=IAAI` | 0 | 3 | 2 | Pass (valid empty result) |
+| Lot URL fallback | 5 | 2 | 1 | Pass |
+
 ## Field mapping
 
 | Dataset field | Source |
@@ -99,11 +110,11 @@ On 2026-12-03 the same local IP was served a JS challenge for every impit profil
 
 ## Recovery policy
 
-- 5 attempts per request. Each attempt rotates the browser profile and the proxy session (the session ID uses word characters only; Apify rejects hyphens).
-- Backoff 1, 2, 4, 8 s plus jitter; `Retry-After` honored up to 10 s.
+- 20 attempts per request. Each attempt rotates the browser profile and the proxy session (the session ID uses word characters only; Apify rejects hyphens).
+- A challenged IP is replaced immediately (300-800 ms jitter); exponential backoff is reserved for 429 and 5xx. `Retry-After` is honored up to 10 s.
 - A 200 response with a non-JSON body counts as a challenge.
 - Retry lines are `log.debug`; a run that retried ends with one `Request health` line.
-- 180 s run budget; saved listings are kept when a later page fails (`partial: true`).
+- 200 s run budget; saved listings are kept when a later page fails (`partial: true`).
 - Invalid proxy options are skipped instead of ending the run.
 
 ## Rejected candidates
@@ -122,4 +133,6 @@ On 2026-12-03 the same local IP was served a JS challenge for every impit profil
 | 2026-12-01 | Cloud run `UcBVIRUlF0gzttihd`, build `0FR3jKEEMCelHO1Ea`: 6 requests, 2 retries, 1 recovered, 200 items in 9.8 s | Challenged profiles `chrome` and `firefox144` | Recovered on `chrome142` |
 | 2026-12-03 | Public build `0.0.4` (the previous patch) still failed for users | Keyword lookup could end a run; 4 attempts; no run budget; no XHR headers | URL-only input, 5 attempts, 180 s budget, browser-coherent headers |
 | 2026-12-03 | Build `1.0.6`, run `wh9dUtubBNgAEFtb7`: `Expected string sessionId to match /^[\w._~]+$/, got bidcars-mx7bng3x-5` | Apify proxy session IDs reject hyphens | Session ID uses underscores |
-| 2026-12-03 | Build `1.0.7` deployed to the private verification actor | Multi-URL cloud check pending | To be appended |
+| 2026-12-03 | Build `1.0.7`: broad, archived, page-2 and fallback URLs passed; the filtered run lost five challenged IPs in a row and failed | Five fresh IPs were not enough for a long bad-IP streak | Raised to 10 attempts and added a deadline |
+| 2026-12-03 | Build `1.0.8`: page-2 still failed after 10 challenged IPs | Backoff wasted the budget between challenge retries | Raised to 20 attempts and made challenge retries immediate |
+| 2026-12-03 | Build `1.0.9`, six URL shapes: broad 5 items, filtered 5, archived 5, direct page-2 5, live+IAAI 0 (valid empty), lot-URL fallback 5. Filtered recovered after 11 challenged IPs | Confirms challenge rotation works within the 200 s budget | Current build |
