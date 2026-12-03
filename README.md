@@ -72,11 +72,11 @@ A filtered Bid.cars search URL is the most precise starting point because it car
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `url` | String | No | Prefilled Bid.cars search URL | Public Bid.cars search results URL. URL filters are used when provided. |
-| `keyword` | String | No | Empty | Optional post-filter for vehicle title, tag, VIN, lot number, seller, damage, or sale document text. |
+| `url` | String | No | Broad Bid.cars search URL | Public Bid.cars search results URL. URL filters are used when provided; when omitted, the broad default search runs. |
+| `keyword` | String | No | Empty | Optional keyword. The actor resolves make and model from Bid.cars filters when the URL has none, then post-filters title, tag, VIN, lot, seller, damage, and sale document text. If the filter lookup fails, the run continues with post-filtering only. |
 | `location` | String | No | Empty | Optional post-filter for the listing location text, such as `Long Island` or `Cleveland (OH)`. |
-| `results_wanted` | Integer | No | `20` | Maximum number of vehicle records to save. Minimum: `1`. |
-| `max_pages` | Integer | No | `2` | Maximum number of Bid.cars result pages to process. Minimum: `1`. |
+| `results_wanted` | Integer | No | `20` | Maximum number of vehicle records to save. Minimum: `1`, maximum: `1000`. |
+| `max_pages` | Integer | No | `2` | Maximum number of Bid.cars result pages to process. Minimum: `1`, maximum: `100`. Each page holds up to 50 listings. |
 | `proxyConfiguration` | Object | No | Apify Residential proxy | Bid.cars blocks Apify datacenter IPs with a Cloudflare challenge, so Residential proxy is the default. Replace it only when you have your own proxies. |
 
 ## Output Data
@@ -158,7 +158,7 @@ Collect vehicles matching a model keyword and keep only records from a matching 
 
 ### Proxy configuration
 
-Apify Residential proxy is used by default because Bid.cars answers `403` to datacenter IPs, including Apify's own. Cloud runs stay on the Residential pool unless you supply custom `proxyUrls`. A blocked request moves to a new impit browser profile and a fresh proxy session, so a challenged fingerprint or IP is replaced instead of retried. Retry lines stay at DEBUG level, and a run that needed retries ends with one `Request health` line naming the profiles that were blocked.
+Apify Residential proxy is used by default because Bid.cars answers `403` to datacenter IPs, including Apify's own. Cloud runs stay on the Residential pool unless you supply custom `proxyUrls`. A blocked request moves to a new browser profile and a fresh proxy session, so a challenged fingerprint or IP is replaced instead of retried. Retry lines stay at DEBUG level, and a run that needed retries ends with one `Request health` line naming the profiles that were blocked. The actor stops after 180 seconds and saves the listings it already collected instead of waiting for the platform timeout, and a keyword filter lookup failure no longer ends the run.
 
 ```json
 {
