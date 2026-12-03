@@ -234,7 +234,10 @@ const normalizeProxy = (value) => {
         ? value.apifyProxyGroups.filter((group) => typeof group === 'string' && group.trim())
         : [];
     if (!useApifyProxy && !proxyUrls.length) return undefined;
-    return { useApifyProxy, proxyUrls, apifyProxyGroups };
+    const normalized = { useApifyProxy };
+    if (proxyUrls.length) normalized.proxyUrls = proxyUrls;
+    if (apifyProxyGroups.length) normalized.apifyProxyGroups = apifyProxyGroups;
+    return normalized;
 };
 
 const normalizeInput = (raw) => ({
@@ -500,6 +503,10 @@ const matchesFilters = (listing, input) => {
 };
 
 const ensureProxy = async (config) => {
+    if (config && !Actor.isAtHome() && config.useApifyProxy && !process.env.APIFY_PROXY_PASSWORD && !process.env.APIFY_TOKEN) {
+        return undefined;
+    }
+
     if (config) {
         try {
             return await Actor.createProxyConfiguration(config);
