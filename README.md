@@ -153,7 +153,7 @@ Apply filters on Bid.cars, copy the resulting URL, and pass it to the actor.
 
 ### Proxy configuration
 
-Apify Residential proxy is used by default because Bid.cars answers `403` to datacenter IPs, including Apify's own. Cloud runs stay on the Residential pool unless you supply custom `proxyUrls`. A blocked request moves to a new browser profile and a fresh proxy session, so a challenged fingerprint or IP is replaced instead of retried. Retry lines stay at DEBUG level, and a run that needed retries ends with one `Request health` line naming the profiles that were blocked. The actor stops after 180 seconds and saves the listings it already collected instead of waiting for the platform timeout.
+Apify Residential proxy is used by default because Bid.cars answers `403` to datacenter IPs, including Apify's own. Cloud runs stay on the Residential pool unless you supply custom `proxyUrls`. A blocked request moves to a new browser profile and a fresh proxy session, so a challenged fingerprint or IP is replaced instead of retried. Retry lines stay at DEBUG level, and a run that needed retries ends with one `Request health` line naming the profiles that were blocked. The actor stops after 200 seconds and saves the listings it already collected instead of waiting for the platform timeout.
 
 ```json
 {
