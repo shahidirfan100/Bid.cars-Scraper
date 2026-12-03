@@ -11,7 +11,7 @@ const DEFAULT_RESULTS_WANTED = 20;
 const DEFAULT_MAX_PAGES = 2;
 const PAGE_SIZE = 50;
 const BATCH_SIZE = 50;
-const MAX_ATTEMPTS = 10;
+const MAX_ATTEMPTS = 20;
 const REQUEST_TIMEOUT_MS = 15000;
 const RUN_BUDGET_MS = 200000;
 const MAX_RESULTS_WANTED = 1000;
@@ -357,10 +357,15 @@ const fetchJson = async (url, proxy, referer, label, deadline) => {
             stats.retries += 1;
 
             const retryAfterSeconds = Number(error.retryAfter);
-            const waitMs =
-                Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
-                    ? Math.min(retryAfterSeconds * 1000, 10000)
-                    : Math.min(1000 * 2 ** (attempt - 1), 8000);
+            let waitMs;
+            if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+                waitMs = Math.min(retryAfterSeconds * 1000, 10000);
+            } else if (error.blocked) {
+                // A challenged IP is replaced, not throttled; backoff would only waste the run budget.
+                waitMs = 300 + Math.floor(Math.random() * 500);
+            } else {
+                waitMs = Math.min(1000 * 2 ** (attempt - 1), 8000);
+            }
 
             if (Date.now() + waitMs > deadline) break;
 
