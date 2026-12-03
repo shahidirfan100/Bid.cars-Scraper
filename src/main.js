@@ -466,7 +466,7 @@ try {
         visitedPages += 1;
         let response;
         try {
-            response = await fetchJson(url, proxy, referer, `Page ${page}`);
+            response = await fetchJson(url, proxy, referer, `Page ${page}`, startedAt + RUN_BUDGET_MS);
         } catch (error) {
             if (savedCount > 0) {
                 partial = true;
