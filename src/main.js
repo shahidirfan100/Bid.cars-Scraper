@@ -5,7 +5,7 @@ const BASE_URL = 'https://bid.cars';
 const SEARCH_PATH = '/app/search/request';
 const ARCHIVED_SEARCH_PATH = '/app/search/archived/request';
 const RESULTS_PATH = '/en/search/results';
-const TOOLBAR_URL = `${BASE_URL}/app/search/toolbar/en`;
+const ARCHIVED_RESULTS_PATH = '/en/search/archived/results';
 
 const DEFAULT_RESULTS_WANTED = 20;
 const DEFAULT_MAX_PAGES = 2;
@@ -50,8 +50,6 @@ const toInteger = (value, fallback, min, max) => {
 };
 
 const cleanSpace = (value) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
-const lower = (value) => cleanSpace(value).toLowerCase();
-const tokenize = (value) => lower(value).replace(/[^a-z0-9]+/g, ' ').trim();
 const isObject = (value) => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 
 const parseJson = (text) => {
@@ -242,8 +240,6 @@ const normalizeProxy = (value) => {
 
 const normalizeInput = (raw) => ({
     url: cleanUrl(raw.url),
-    keyword: cleanSpace(raw.keyword),
-    location: cleanSpace(raw.location),
     resultsWanted: toInteger(raw.results_wanted, DEFAULT_RESULTS_WANTED, 1, MAX_RESULTS_WANTED),
     maxPages: toInteger(raw.max_pages, DEFAULT_MAX_PAGES, 1, MAX_PAGES_LIMIT),
     proxy: normalizeProxy(raw.proxyConfiguration),
@@ -257,6 +253,7 @@ const parseSearch = (inputUrl) => {
         parsed = new URL(BASE_URL);
     }
 
+    const archived = parsed.pathname.includes('/archived/');
     const params = new URLSearchParams(parsed.search);
     const initialPage = toInteger(params.get('page'), 1, 1, MAX_PAGES_LIMIT);
     params.delete('page');
@@ -265,7 +262,8 @@ const parseSearch = (inputUrl) => {
     }
 
     return {
-        pathname: parsed.pathname.includes('/archived/') ? ARCHIVED_SEARCH_PATH : SEARCH_PATH,
+        archived,
+        pathname: archived ? ARCHIVED_SEARCH_PATH : SEARCH_PATH,
         params,
         initialPage,
     };
@@ -280,7 +278,7 @@ const pageUrl = (search, page) => {
 };
 
 const refererFor = (search) => {
-    const url = new URL(RESULTS_PATH, BASE_URL);
+    const url = new URL(search.archived ? ARCHIVED_RESULTS_PATH : RESULTS_PATH, BASE_URL);
     const params = new URLSearchParams(search.params);
     params.delete('page');
     url.search = params.toString();
@@ -303,8 +301,8 @@ const getSession = async (proxy) => {
     if (session) return session;
     sessionCount += 1;
     const profile = activeProfile();
-    // A new proxy session gives a new exit IP; the profile gives a new TLS fingerprint.
-    const proxyUrl = proxy ? await proxy.newUrl(`bidcars-${Date.now().toString(36)}-${sessionCount}`) : undefined;
+    // Proxy session IDs allow word characters only; a hyphen is rejected by the Apify SDK.
+    const proxyUrl = proxy ? await proxy.newUrl(`bidcars_${Date.now().toString(36)}_${sessionCount}`) : undefined;
     session = { client: new Impit({ browser: profile, proxyUrl, timeout: REQUEST_TIMEOUT_MS }), profile };
     return session;
 };
@@ -373,7 +371,7 @@ const fetchJson = async (url, proxy, referer, label) => {
         }
     }
 
-    const error = new Error(lastError && lastError.message ? lastError.message : 'request failed');
+    const error = new Error(lastError && lastError.message ? lastError.message : `${label} failed`);
     error.status = lastError && lastError.status;
     error.blocked = Boolean(lastError && lastError.blocked);
     throw error;
@@ -394,112 +392,6 @@ const logRequestHealth = () => {
     } else {
         log.debug('Request health', health);
     }
-};
-
-let toolbarPromise;
-const getToolbarEntries = (proxy, referer) => {
-    if (!toolbarPromise) {
-        toolbarPromise = fetchJson(TOOLBAR_URL, proxy, referer, 'Toolbar')
-            .then((data) => (Array.isArray(data) ? data : []))
-            .then((entries) => entries.filter((entry) => entry && entry.type === 'Automobile' && entry.make && entry.model))
-            .catch((error) => {
-                toolbarPromise = undefined;
-                throw error;
-            });
-    }
-    return toolbarPromise;
-};
-
-const pickBest = (candidates, target) => {
-    if (!candidates.length) return undefined;
-    const exact = candidates.find((candidate) => candidate.normalized === target);
-    if (exact) return exact;
-    const prefix = candidates.filter(
-        (candidate) => target === candidate.normalized || target.startsWith(`${candidate.normalized} `),
-    );
-    if (prefix.length) return prefix.sort((left, right) => right.normalized.length - left.normalized.length)[0];
-    const within = candidates.filter((candidate) => target.includes(candidate.normalized));
-    if (within.length) return within.sort((left, right) => right.normalized.length - left.normalized.length)[0];
-    return candidates
-        .filter((candidate) => candidate.normalized.includes(target))
-        .sort((left, right) => left.normalized.length - right.normalized.length)[0];
-};
-
-const inferFilters = (entries, keyword) => {
-    const target = tokenize(keyword);
-    if (!target) return undefined;
-
-    const makes = [...new Set(entries.map((entry) => cleanSpace(entry.make)))]
-        .filter(Boolean)
-        .map((make) => ({ make, normalized: tokenize(make) }));
-    const matchedMake = pickBest(makes, target);
-
-    if (matchedMake) {
-        const remainder = tokenize(target.replace(matchedMake.normalized, ' '));
-        if (!remainder) return { make: matchedMake.make, model: 'All' };
-        const models = entries
-            .filter((entry) => tokenize(entry.make) === matchedMake.normalized)
-            .map((entry) => ({ model: cleanSpace(entry.model), normalized: tokenize(entry.model) }));
-        const matchedModel = pickBest(models, remainder);
-        return { make: matchedMake.make, model: matchedModel ? matchedModel.model : 'All' };
-    }
-
-    const models = entries.map((entry) => ({
-        make: cleanSpace(entry.make),
-        model: cleanSpace(entry.model),
-        normalized: tokenize(entry.model),
-    }));
-    const matchedModel = pickBest(models, target);
-    return matchedModel ? { make: matchedModel.make, model: matchedModel.model } : undefined;
-};
-
-const applyInferredFilters = (search, inferred) => {
-    if (!inferred || !inferred.make) return search;
-    const params = new URLSearchParams(search.params);
-    if ((params.get('make') || 'All') === 'All') params.set('make', inferred.make);
-    if (inferred.model && inferred.model !== 'All' && (params.get('model') || 'All') === 'All') {
-        params.set('model', inferred.model);
-    }
-    return { pathname: search.pathname, params, initialPage: search.initialPage };
-};
-
-const inferFiltersSafely = async (keyword, proxy, referer) => {
-    try {
-        const entries = await getToolbarEntries(proxy, referer);
-        return inferFilters(entries, keyword);
-    } catch (error) {
-        log.warning('Keyword filter lookup failed; continuing with keyword post-filter only', {
-            cause: error.message,
-        });
-        return undefined;
-    }
-};
-
-const matchesFilters = (listing, input) => {
-    const keyword = tokenize(input.keyword);
-    if (keyword) {
-        const haystack = tokenize(
-            [
-                listing.title,
-                listing.title_short,
-                listing.tag,
-                listing.vin,
-                listing.lot,
-                listing.location,
-                listing.seller,
-                listing.primary_damage,
-                listing.loss_type,
-                listing.sale_document,
-            ].join(' '),
-        );
-        const tokens = keyword.split(' ');
-        if (!haystack.includes(keyword) && !tokens.every((token) => haystack.includes(token))) return false;
-    }
-
-    const location = lower(input.location);
-    if (location && !lower(listing.location).includes(location)) return false;
-
-    return true;
 };
 
 const ensureProxy = async (config) => {
@@ -541,24 +433,12 @@ try {
     const input = normalizeInput((await Actor.getInput()) || {});
     const proxy = await ensureProxy(input.proxy);
 
-    let search = parseSearch(input.url);
+    const search = parseSearch(input.url);
     const referer = refererFor(search);
-
-    if (input.keyword && (search.params.get('make') || 'All') === 'All' && (search.params.get('model') || 'All') === 'All') {
-        const inferred = await inferFiltersSafely(input.keyword, proxy, referer);
-        if (inferred) {
-            search = applyInferredFilters(search, inferred);
-            log.info('Applied keyword filters', {
-                make: inferred.make,
-                model: inferred.model !== 'All' ? inferred.model : undefined,
-            });
-        }
-    }
 
     log.info('Starting Bid.cars scrape', {
         hasUrl: Boolean(input.url),
-        hasKeyword: Boolean(input.keyword),
-        hasLocation: Boolean(input.location),
+        archived: search.archived,
         resultsWanted: input.resultsWanted,
         maxPages: input.maxPages,
         usedProxy: Boolean(proxy),
@@ -617,7 +497,7 @@ try {
             }
 
             const key = listing && (listing.lot || listing.vin || listing.url);
-            if (!key || seen.has(key) || !matchesFilters(listing, input)) continue;
+            if (!key || seen.has(key)) continue;
 
             seen.add(key);
             pending.push(listing);
@@ -656,20 +536,15 @@ try {
     if (pending.length) savedCount += await flush(pending);
 
     if (!savedCount) {
-        log.warning('No listings matched the filters', {
-            visitedPages,
-            hasKeyword: Boolean(input.keyword),
-            hasLocation: Boolean(input.location),
-        });
+        log.warning('No listings matched the URL filters', { visitedPages, archived: search.archived });
     }
 
     log.info('Finished Bid.cars scrape', {
         savedCount,
         visitedPages,
         resultsWanted: input.resultsWanted,
-        hasKeyword: Boolean(input.keyword),
-        hasLocation: Boolean(input.location),
         usedProxy: Boolean(proxy),
+        archived: search.archived,
         partial,
     });
 } catch (error) {

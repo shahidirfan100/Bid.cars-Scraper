@@ -1,28 +1,16 @@
 {
     "title": "Bid.cars Scraper",
-    "description": "Scrape Bid.cars vehicle search results. Use a Bid.cars search URL, or filter by keyword and location.",
+    "description": "Scrape Bid.cars vehicle search results from any Bid.cars search URL.",
     "type": "object",
     "schemaVersion": 1,
     "properties": {
         "url": {
             "title": "Search URL",
             "type": "string",
-            "description": "Bid.cars search results URL. URL filters take priority. When omitted, the actor uses a broad default vehicle search.",
+            "description": "Bid.cars search results URL. Filters in the URL control the search. Archived search URLs are supported.",
             "editor": "textfield",
             "prefill": "https://bid.cars/en/search/results?search-type=filters&status=All&type=Automobile&make=All&model=All&year-from=1900&year-to=2027&auction-type=All",
             "default": "https://bid.cars/en/search/results?search-type=filters&status=All&type=Automobile&make=All&model=All&year-from=1900&year-to=2027&auction-type=All"
-        },
-        "keyword": {
-            "title": "Keyword",
-            "type": "string",
-            "description": "Optional keyword. When the URL has no make or model, the actor resolves them from Bid.cars filters and also post-filters records. A failed filter lookup does not stop the run.",
-            "editor": "textfield"
-        },
-        "location": {
-            "title": "Location",
-            "type": "string",
-            "description": "Optional post-filter for the listing location text, such as Long Island or Cleveland (OH).",
-            "editor": "textfield"
         },
         "results_wanted": {
             "title": "Results wanted",
@@ -36,7 +24,7 @@
         "max_pages": {
             "title": "Max pages",
             "type": "integer",
-            "description": "Maximum number of Bid.cars result pages to fetch. Each page holds up to 50 listings.",
+            "description": "Maximum number of result pages to fetch. Each page holds up to 50 listings.",
             "minimum": 1,
             "maximum": 100,
             "editor": "number",
@@ -45,7 +33,7 @@
         "proxyConfiguration": {
             "title": "Proxy configuration",
             "type": "object",
-            "description": "Bid.cars blocks datacenter IPs with a Cloudflare challenge, so Apify Residential proxy is the default. Replace it only if you have your own proxies.",
+            "description": "Bid.cars blocks datacenter IPs with a Cloudflare challenge, so Apify Residential proxy is the default.",
             "editor": "proxy",
             "default": {
                 "useApifyProxy": true,
