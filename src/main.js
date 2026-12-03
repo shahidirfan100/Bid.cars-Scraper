@@ -5,7 +5,7 @@ const BASE_URL = 'https://bid.cars';
 const SEARCH_PATH = '/app/search/request';
 const ARCHIVED_SEARCH_PATH = '/app/search/archived/request';
 const RESULTS_PATH = '/en/search/results';
-const TOOLBAR_URL = BASE_URL + '/app/search/toolbar/en';
+const TOOLBAR_URL = `${BASE_URL}/app/search/toolbar/en`;
 
 const DEFAULT_RESULTS_WANTED = 20;
 const DEFAULT_MAX_PAGES = 2;
@@ -38,7 +38,10 @@ const BROWSER_PROFILES = (() => {
     return fromEnv.length ? fromEnv : ['chrome', 'firefox144', 'chrome142', 'ios18', 'firefox158'];
 })();
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms) =>
+    new Promise((resolve) => {
+        setTimeout(resolve, ms);
+    });
 
 const toInteger = (value, fallback, min, max) => {
     const numeric = Number(value);
@@ -126,7 +129,7 @@ const extractYear = (title) => {
 
 const buildLotUrl = (lot, tag) => {
     if (!lot) return undefined;
-    return tag ? BASE_URL + '/en/lot/' + lot + '/' + tag : BASE_URL + '/en/lot/' + lot;
+    return tag ? `${BASE_URL}/en/lot/${lot}/${tag}` : `${BASE_URL}/en/lot/${lot}`;
 };
 
 const imageOrder = (left, right) => {
@@ -298,7 +301,7 @@ const getSession = async (proxy) => {
     sessionCount += 1;
     const profile = activeProfile();
     // A new proxy session gives a new exit IP; the profile gives a new TLS fingerprint.
-    const proxyUrl = proxy ? await proxy.newUrl('bidcars-' + Date.now().toString(36) + '-' + sessionCount) : undefined;
+    const proxyUrl = proxy ? await proxy.newUrl(`bidcars-${Date.now().toString(36)}-${sessionCount}`) : undefined;
     session = { client: new Impit({ browser: profile, proxyUrl, timeout: REQUEST_TIMEOUT_MS }), profile };
     return session;
 };
@@ -317,7 +320,7 @@ const attemptFetch = async (url, proxy, referer) => {
     const data = parseJson(text);
 
     if (!response.ok || data === undefined) {
-        const error = new Error(response.ok ? 'Cloudflare challenge page instead of JSON' : 'HTTP ' + response.status);
+        const error = new Error(response.ok ? 'Cloudflare challenge page instead of JSON' : `HTTP ${response.status}`);
         error.status = response.status;
         error.blocked = response.ok || response.status === 403;
         error.retryAfter = response.headers.get('retry-after');
@@ -338,7 +341,7 @@ const fetchJson = async (url, proxy, referer, label) => {
             return data;
         } catch (error) {
             lastError = error;
-            const status = error.status;
+            const { status } = error;
             const retryable = error.blocked || !status || status >= 500 || RETRYABLE_STATUS.has(status);
 
             if (error.blocked) {
@@ -357,7 +360,7 @@ const fetchJson = async (url, proxy, referer, label) => {
                     ? Math.min(retryAfterSeconds * 1000, 10000)
                     : Math.min(1000 * 2 ** (attempt - 1), 8000);
 
-            log.debug(label + ' retry', {
+            log.debug(`${label} retry`, {
                 attempt,
                 status: status || undefined,
                 nextProfile: activeProfile(),
@@ -409,7 +412,7 @@ const pickBest = (candidates, target) => {
     const exact = candidates.find((candidate) => candidate.normalized === target);
     if (exact) return exact;
     const prefix = candidates.filter(
-        (candidate) => target === candidate.normalized || target.startsWith(candidate.normalized + ' '),
+        (candidate) => target === candidate.normalized || target.startsWith(`${candidate.normalized} `),
     );
     if (prefix.length) return prefix.sort((left, right) => right.normalized.length - left.normalized.length)[0];
     const within = candidates.filter((candidate) => target.includes(candidate.normalized));
@@ -573,7 +576,7 @@ try {
         visitedPages += 1;
         let response;
         try {
-            response = await fetchJson(url, proxy, referer, 'Page ' + page);
+            response = await fetchJson(url, proxy, referer, `Page ${page}`);
         } catch (error) {
             if (savedCount > 0) {
                 partial = true;
@@ -626,7 +629,7 @@ try {
         if (savedCount >= input.resultsWanted || visitedPages >= input.maxPages) break;
 
         const nextUrl =
-            response && typeof response.next_page_url === 'string' && response.next_page_url.startsWith(BASE_URL + '/app/search/')
+            response && typeof response.next_page_url === 'string' && response.next_page_url.startsWith(`${BASE_URL}/app/search/`)
                 ? response.next_page_url
                 : undefined;
         if (!nextUrl && records.length < PAGE_SIZE) break;
