@@ -1,157 +1,125 @@
 # API Discovery
 
-## Existing Actor Audit
+## Target
 
-- Current actor goal: collect Bid.cars vehicle search results into structured dataset items.
-- Existing extracted fields before this pass: vehicle title, lot, VIN, location, seller, status, damage, odometer, sale document, pricing, media links, and selected specs.
-- Missing high-value fields that were available from the source but not consistently mapped: `title_short`, `seller_code`, `sold_before`, `start_code_color`, `odometer_label`, `odometer_km_label`, `sale_document_raw`, `sale_document_state`, `sale_document_status`, `sale_document_split`, `title_has_lien`, `buy_now_close_time`, `final_bid_raw`, and `image_count`.
+Bid.cars vehicle auction search: https://bid.cars
 
-## URLScan Findings
+## Selected API (primary)
 
-- URLScan public domain search for `bid.cars` returned existing public scans for the homepage.
-- Those scans confirmed the site is fronted by Cloudflare and were useful for verifying the target domain, but they did not expose the search-results request chain because they were homepage scans rather than filtered search-page scans.
-- Unauthenticated submission of a new public scan for a search-results URL returned `401 No API key supplied`, so search-specific capture could not be reproduced through the public submission endpoint from this environment.
+- Search: `GET https://bid.cars/app/search/request`
+- Archived search: `GET https://bid.cars/app/search/archived/request`
 
-## Candidate Sources Reviewed
+## Request contract (live-verified 2026-12-03)
 
-### Candidate 1
-- Endpoint: `https://bid.cars/app/search/request?...`
-- Method: `GET`
-- Auth: None in actor runtime
-- Pagination: `page` query parameter and `next_page_url` in response
-- Direct HTTP support: Yes, works with `got-scraping` in the actor runtime
-- Rich fields: vehicle identity, pricing, timing, damage, seller, sale document, specs, image groups, video, and 360-view links
+- Method: GET.
+- Search page URL: `https://bid.cars/en/search/results?...`; archived: `https://bid.cars/en/search/archived/results?...`.
+- API path: `/app/search/request`; archived: `/app/search/archived/request`.
+- Query params: `search-type`, `status`, `type`, `make`, `model`, `year-from`, `year-to`, `auction-type`, `page`.
+- Verified status values: `All`, `Active`, `Live`, `Ended`, `Fast-buy`.
+- Verified auction types: `All`, `Copart`, `IAAI`.
+- Auth: none.
+- Headers: `accept: */*`, `x-requested-with: XMLHttpRequest`, `referer` set to the search results URL. TLS and HTTP/2 fingerprint come from the impit browser profile.
+- Response content type is `text/html`, but the body is JSON. Parse the body, not the content type.
+- Cloudflare: challenged IPs receive `403` with a "Just a moment" HTML page. A real browser clears the JS challenge; impit cannot run JavaScript, so recovery rotates to a new proxy session (new exit IP) and a new browser profile.
 
-### Candidate 2
-- Endpoint: `https://bid.cars/app/search/toolbar/en`
-- Method: `GET`
-- Auth: None in actor runtime
-- Pagination: None
-- Direct HTTP support: Yes
-- Rich fields: metadata for makes, models, years, categories, and filters
-- Limitation: useful for catalog metadata, but not the actual auction result dataset needed by this actor
+## Response shape
 
-### Candidate 3
-- Endpoint pattern: `https://bid.cars/app/search/fast/<term>`
-- Method: `GET`
-- Auth: None
-- Result: returned error response for tested search terms
-- Limitation: not suitable as the primary collection source
+Top level: `current_page`, `data[50]`, `first_page_url`, `from`, `next_page_url`, `path`, `per_page`, `prev_page_url`, `to`.
 
-## Selected API
+Record fields observed:
 
-- Endpoint: `https://bid.cars/app/search/request`
-- Method: `GET`
-- Auth: None in actor runtime
-- Pagination: `page` query parameter and `next_page_url`
-- Fields available:
-  - `buy_now_close_time`
-  - `buy_now_price`
-  - `estimated_max`
-  - `estimated_min`
-  - `final_bid`
-  - `final_bid_formatted`
-  - `has_360_view`
-  - `has_video`
-  - `img`
-  - `img_large`
-  - `location`
-  - `loss_type`
-  - `lot`
-  - `name`
-  - `name_long`
-  - `odometer`
-  - `odometer_km_substr`
-  - `odometer_substr`
-  - `prebid_close_time_lang`
-  - `prebid_price`
-  - `primary_damage`
-  - `sale_document`
-  - `sale_document_external`
-  - `sale_document_external_status`
-  - `sale_document_split`
-  - `sale_document_state`
-  - `search_status`
-  - `seller`
-  - `seller_long`
-  - `seller_trusted`
-  - `sold_before`
-  - `specs.drive_type`
-  - `specs.engine_rendered`
-  - `specs.fuel_type`
-  - `specs.hybrid`
-  - `specs.key_info`
-  - `specs.transmission`
-  - `start_code`
-  - `start_code_color`
-  - `status`
-  - `tag`
-  - `time_left`
-  - `time_left_formatted`
-  - `title_has_lien`
-  - `video_url`
-  - `view_360_url`
-- Field count: more than 40 top-level and nested fields, exceeding the earlier normalized mapping.
+`loss_type`, `primary_damage`, `start_code`, `seller`, `seller_long`, `seller_trusted`, `has_video`, `has_360_view`, `name`, `name_long`, `tag`, `lot`, `vin`, `type`, `sold_before`, `odometer`, `odometer_substr`, `odometer_km_substr`, `location`, `sale_document`, `sale_document_external`, `sale_document_external_status`, `sale_document_state`, `sale_document_split`, `title_has_lien`, `start_code_color`, `prebid_close_time_lang.{en,pl,ua,ru}`, `time_left`, `time_left_formatted`, `prebid_price`, `final_bid`, `final_bid_formatted`, `buy_now_close_time`, `buy_now_price`, `status`, `search_status`, `video_url`, `view_360_url`, `estimated_min`, `estimated_max`, `specs.{key_info,transmission,hybrid,fuel_type,drive_type,engine_rendered}`, `img.{img_1..img_5}`, `img_large.{img_1..img_21}`.
 
-## Selection Score
+First record (values shortened):
 
-| Score Factor | Points |
-|---|---:|
-| Returns JSON directly | 30 |
-| Has more than 15 unique fields | 25 |
-| No auth required | 20 |
-| Has pagination support | 15 |
-| Matches or extends current fields | 10 |
-| **Total** | **100** |
+```json
+{
+  "lot": "0-46739761",
+  "vin": "5YMKW8C56H0U71716",
+  "name_long": "2017 BMW X6, X6 M",
+  "tag": "2017-BMW-X6-5YMKW8C56H0U71716",
+  "location": "Port Murray (NJ)",
+  "sale_document_external": "CLEAR (New Jersey)",
+  "prebid_price": "$2,250",
+  "time_left": 19962,
+  "estimated_min": 5210,
+  "estimated_max": 9480,
+  "specs": { "engine_rendered": "4.4L, 8 cyl., 567HP", "drive_type": 2 }
+}
+```
 
-## Why Other Candidates Were Rejected
+## Pagination (live-verified 2026-12-03)
 
-- `app/search/toolbar/en` was rejected as the primary source because it provides filter metadata instead of listing-level auction results.
-- `app/search/fast/<term>` was rejected because the tested response was an error and it does not provide the result payload needed for dataset output.
-- Homepage URLScan captures were rejected as primary evidence for the request format because they did not include the filtered search-result flow.
+- `page=1`, `page=2`, `page=3`: 200, 50 records each, distinct first lot, `next_page_url` increments.
+- Stop when `data[]` is empty, `next_page_url` is missing, `max_pages` is reached, `results_wanted` is reached, or the 180 s run budget expires.
 
-## Runtime Notes
+## URL shapes
 
-- Plain PowerShell `Invoke-RestMethod` requests from this environment received a Cloudflare challenge page.
-- The actor runtime succeeds with direct HTTP requests using `impit` browser profiles plus normal browser-like headers. The profile matrix below records which fingerprints are accepted.
-- `proxyConfiguration` remains optional and is supported for users who need more stable cloud or local runs.
-- The actor can remain fully HTTP-based. A browser fallback was not required.
-## Request Flow
+| Input | Verified result |
+|---|---|
+| Broad `/en/search/results?...` | 200, 50 records |
+| Filtered `make=Toyota&model=Camry&year-from=2015&year-to=2020` | 200, 50 records |
+| Archived `/en/search/archived/results?...` | 200, 50 records |
+| Direct API `/app/search/request?...&page=2` | 200, 50 records |
+| `status=Live&auction-type=IAAI` | 200, 0 records (valid empty result) |
+| Non-search URL | Falls back to the default broad search |
 
-1. `GET https://bid.cars/app/search/request?...&page=N` through impit. The response is JSON with `data[]` and `next_page_url`.
-2. Each record is normalized, deduplicated by lot/VIN/URL, and pushed in batches of 50.
-3. Pagination follows `next_page_url`; when it is absent but a full page of 50 arrived, the actor requests `page=N+1`.
+## Field mapping
 
-Single points of failure: the Cloudflare challenge on the search endpoint, and the pagination cursor. The cursor has a page-number fallback; the challenge has bounded re-requests with a new TLS profile and a new proxy session.
+| Dataset field | Source |
+|---|---|
+| `title` | `name_long` or `name` |
+| `title_short` | `name` |
+| `url` | `https://bid.cars/en/lot/<lot>/<tag>` |
+| `lot`, `tag`, `vin` | same names |
+| `year` | first 4-digit year in the title |
+| `location`, `seller`, `seller_code`, `seller_trusted` | `location`, `seller_long`/`seller`, `seller`, `seller_trusted` |
+| `search_status`, `status_code` | `search_status`, `status` |
+| `loss_type`, `primary_damage`, `start_code`, `start_code_color` | same names |
+| `odometer`, `odometer_label`, `odometer_km_label` | `odometer`, `odometer_substr`, `odometer_km_substr` |
+| `sale_document`, `sale_document_raw`, `sale_document_state`, `sale_document_status`, `sale_document_split` | `sale_document_external`/`sale_document`, `sale_document`, `sale_document_state`, `sale_document_external_status`, `sale_document_split` |
+| `title_has_lien`, `title_has_lien_code` | `title_has_lien` |
+| `prebid_close_time`, `buy_now_close_time`, `time_left_seconds`, `time_left_formatted` | `prebid_close_time_lang.en`, `buy_now_close_time`, `time_left`, `time_left_formatted` |
+| `prebid_price`, `final_bid`, `final_bid_raw`, `buy_now_price` | same names (formatted value preferred where present) |
+| `estimated_min`, `estimated_max` | `estimated_min`, `estimated_max` |
+| `has_video`, `video_url`, `has_360_view`, `view_360_url` | same names |
+| `images`, `image_count` | `img_large` then `img`, deduplicated, numeric image order |
+| `specs` | `specs.key_info`, `specs.transmission`, `specs.hybrid`, `specs.fuel_type`, `specs.drive_type`, `specs.engine_rendered` |
 
-## Browser Profile Matrix
+## Browser profile matrix (2026-12-01, local residential IP)
 
-Measured 2026-12-01 from a local residential IP with no proxy, one request per profile against `/app/search/request?...&page=1`:
+| Profiles | Result |
+|---|---|
+| `chrome`, `chrome124`-`chrome151`, `firefox`, `firefox128`-`firefox158`, `ios18`, `okhttp4/5` | 200, 50 records |
+| `chrome100`, `chrome104`, `chrome110`, `chrome116` | 403 Cloudflare challenge |
 
-| Profiles | HTTP | Result |
-|---|---|---|
-| `chrome`, `chrome151`, `chrome142`, `chrome136`, `chrome131`, `chrome125`, `chrome124` | 200 | JSON, 50 records |
-| `firefox`, `firefox158`, `firefox144`, `firefox135`, `firefox128` | 200 | JSON, 50 records |
-| `ios18`, `okhttp5`, `okhttp4` | 200 | JSON, 50 records |
-| `chrome116`, `chrome110`, `chrome104`, `chrome100` | 403 | Cloudflare challenge (~6.6 KB HTML) |
+Default ladder: `chrome, firefox144, chrome142, ios18, firefox158`. Override with `BIDCARS_BROWSER_PROFILES`.
 
-Default ladder: `chrome, firefox144, chrome142, ios18, firefox158`. Legacy Chrome profiles are excluded. Override the ladder with `BIDCARS_BROWSER_PROFILES=chrome,firefox144` when diagnosing a future block.
+On 2026-12-03 the same local IP was served a JS challenge for every impit profile while a real Chrome session cleared it. Impit cannot execute the challenge, so a run depends on finding a clean residential exit IP.
 
-## Request Recovery
+## Recovery policy
 
-- 4 attempts per request. Each attempt rotates the browser profile and opens a fresh proxy session, which gives a new exit IP.
-- Backoff is 1s, 2s, 4s (capped at 8s) plus jitter; `Retry-After` is honored up to 10s.
-- A 200 response with a non-JSON body is treated as a Cloudflare challenge, not as data.
-- Retry lines are `log.debug`, so a normal INFO run shows none. A run that needed retries ends with one `INFO Request health` line reporting `requests`, `retries`, `recovered`, `activeProfile`, and `blockedByProfile`.
-- A page that still fails after 4 attempts keeps items already saved and ends with `partial: true`; the run fails only when nothing was saved.
-- The toolbar metadata promise is cleared on failure, so one transient error does not poison later calls.
+- 5 attempts per request. Each attempt rotates the browser profile and the proxy session (the session ID uses word characters only; Apify rejects hyphens).
+- Backoff 1, 2, 4, 8 s plus jitter; `Retry-After` honored up to 10 s.
+- A 200 response with a non-JSON body counts as a challenge.
+- Retry lines are `log.debug`; a run that retried ends with one `Request health` line.
+- 180 s run budget; saved listings are kept when a later page fails (`partial: true`).
+- Invalid proxy options are skipped instead of ending the run.
 
-## Failure Log
+## Rejected candidates
 
-| Date | Evidence | Cause | Action |
+- `/app/search/fast/<term>`: returns an error for tested terms.
+- `/app/search/toolbar/en` as a primary source: filter metadata, not listings.
+- HTML scraping of the results page: the page is server-rendered but the JSON endpoint is richer and paginates cleanly.
+- Keyword and location post-filters: removed. The URL already carries Bid.cars filters, and the toolbar lookup added a 900 KB request and a failure point.
+
+## Failure log
+
+| Date | Evidence | Cause | Fix |
 |---|---|---|---|
-| 2026-12-01 | Cloud run build `Dbx8ccP3OHbEeSVq9`, Residential proxy: pages 1 and 4 each logged two failed attempts before succeeding | The exit IP was challenged; the retry used a fresh session | Retries moved to DEBUG, profile rotation added alongside IP rotation, `Request health` summarizes the run |
-| 2026-12-01 | Profile matrix above | Cloudflare rejects Chrome 100-116 fingerprints | Ladder uses modern profiles only; env override added for diagnosis |
-| 2026-12-01 | Induced block: `BIDCARS_BROWSER_PROFILES=chrome100,chrome110,firefox144` | First two profiles challenged | Recovered on attempt 3 with no WARN lines; 3 requests, 2 retries, 1 recovered |
-| 2026-12-01 | Induced hard block: three challenged profiles | Every attempt challenged | Run exits 1 with a 403 message naming the profile lever; 4 requests, 3 retries |
-| 2026-12-01 | Cloud verification run `UcBVIRUlF0gzttihd` (build `0FR3jKEEMCelHO1Ea`, Residential proxy, 200 results): 6 requests, 2 retries, 1 recovered, blocked `chrome` and `firefox144`, finished on `chrome142` | Same input earlier logged two WARN retries per affected page | Run SUCCEEDED with 200 items in 9.8s and no WARN lines |
+| 2026-12-01 | Cloud run build `Dbx8ccP3OHbEeSVq9`: two failed attempts before success on pages 1 and 4 | Challenged exit IP | Retry with a new session; retries moved to DEBUG |
+| 2026-12-01 | Profile matrix | Chrome 100-116 challenged | Modern profile ladder |
+| 2026-12-01 | Cloud run `UcBVIRUlF0gzttihd`, build `0FR3jKEEMCelHO1Ea`: 6 requests, 2 retries, 1 recovered, 200 items in 9.8 s | Challenged profiles `chrome` and `firefox144` | Recovered on `chrome142` |
+| 2026-12-03 | Public build `0.0.4` (the previous patch) still failed for users | Keyword lookup could end a run; 4 attempts; no run budget; no XHR headers | URL-only input, 5 attempts, 180 s budget, browser-coherent headers |
+| 2026-12-03 | Build `1.0.6`, run `wh9dUtubBNgAEFtb7`: `Expected string sessionId to match /^[\w._~]+$/, got bidcars-mx7bng3x-5` | Apify proxy session IDs reject hyphens | Session ID uses underscores |
+| 2026-12-03 | Build `1.0.7` deployed to the private verification actor | Multi-URL cloud check pending | To be appended |
