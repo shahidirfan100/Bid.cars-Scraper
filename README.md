@@ -1,6 +1,6 @@
 ## What does Bid.cars Scraper do?
 
-Bid.cars Scraper collects structured vehicle auction data from Bid.cars search results. Use a Bid.cars search URL, a vehicle keyword, or a location filter to extract vehicle titles, lot numbers, VINs, prices, seller details, damage information, sale documents, auction timers, and media links into an Apify dataset.
+Bid.cars Scraper collects structured vehicle auction data from Bid.cars search results. Use a Bid.cars search URL to extract vehicle titles, lot numbers, VINs, prices, seller details, damage information, sale documents, auction timers, and media links into an Apify dataset.
 
 This Bid.cars scraper is built for salvage buyers, exporters, dealerships, brokers, vehicle-market analysts, and inventory teams that need repeatable auction data without copying listings by hand. The output can be reviewed in Apify, downloaded as JSON, CSV, Excel, or XML, sent to Google Sheets, or connected to downstream systems through webhooks and the Apify API.
 
@@ -61,20 +61,16 @@ Each dataset item represents one Bid.cars vehicle listing. Fields can be empty w
 
 1. Open Bid.cars Scraper in Apify Console.
 2. Paste a public Bid.cars search-results URL into `url`, or leave it empty for a broad default vehicle search.
-3. Optionally add `keyword` to focus on a make, model, VIN fragment, lot number, seller, damage term, or sale document term.
-4. Optionally add `location` to keep only vehicles from a matching location such as `Long Island`, `Cleveland`, or `Jacksonville (FL)`.
-5. Set `results_wanted` and `max_pages` for the size of the run.
-6. Run the Actor, inspect the dataset preview, then export or connect the data to your workflow.
+3. Set `results_wanted` and `max_pages` for the size of the run.
+4. Run the Actor, inspect the dataset preview, then export or connect the data to your workflow.
 
-A filtered Bid.cars search URL is the most precise starting point because it carries the filters you already selected on Bid.cars. Keyword and location filters are useful when you want to narrow a broader run after collection.
+A filtered Bid.cars search URL is the most precise starting point because it carries the filters you already selected on Bid.cars, including make, model, year range, status, auction type, price range, and archived listings.
 
 ## Input Parameters
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `url` | String | No | Broad Bid.cars search URL | Public Bid.cars search results URL. URL filters are used when provided; when omitted, the broad default search runs. |
-| `keyword` | String | No | Empty | Optional keyword. The actor resolves make and model from Bid.cars filters when the URL has none, then post-filters title, tag, VIN, lot, seller, damage, and sale document text. If the filter lookup fails, the run continues with post-filtering only. |
-| `location` | String | No | Empty | Optional post-filter for the listing location text, such as `Long Island` or `Cleveland (OH)`. |
 | `results_wanted` | Integer | No | `20` | Maximum number of vehicle records to save. Minimum: `1`, maximum: `1000`. |
 | `max_pages` | Integer | No | `2` | Maximum number of Bid.cars result pages to process. Minimum: `1`, maximum: `100`. Each page holds up to 50 listings. |
 | `proxyConfiguration` | Object | No | Apify Residential proxy | Bid.cars blocks Apify datacenter IPs with a Cloudflare challenge, so Residential proxy is the default. Replace it only when you have your own proxies. |
@@ -143,14 +139,13 @@ Use a Bid.cars URL that already contains your selected make, model, year range, 
 }
 ```
 
-### Keyword and location narrowing
+### Filtered search URL
 
-Collect vehicles matching a model keyword and keep only records from a matching location.
+Apply filters on Bid.cars, copy the resulting URL, and pass it to the actor.
 
 ```json
 {
-  "keyword": "Toyota Camry",
-  "location": "Long Island",
+  "url": "https://bid.cars/en/search/results?search-type=filters&status=Active&type=Automobile&make=Toyota&model=Camry&year-from=2015&year-to=2020&auction-type=All",
   "results_wanted": 30,
   "max_pages": 3
 }
@@ -158,7 +153,7 @@ Collect vehicles matching a model keyword and keep only records from a matching 
 
 ### Proxy configuration
 
-Apify Residential proxy is used by default because Bid.cars answers `403` to datacenter IPs, including Apify's own. Cloud runs stay on the Residential pool unless you supply custom `proxyUrls`. A blocked request moves to a new browser profile and a fresh proxy session, so a challenged fingerprint or IP is replaced instead of retried. Retry lines stay at DEBUG level, and a run that needed retries ends with one `Request health` line naming the profiles that were blocked. The actor stops after 180 seconds and saves the listings it already collected instead of waiting for the platform timeout, and a keyword filter lookup failure no longer ends the run.
+Apify Residential proxy is used by default because Bid.cars answers `403` to datacenter IPs, including Apify's own. Cloud runs stay on the Residential pool unless you supply custom `proxyUrls`. A blocked request moves to a new browser profile and a fresh proxy session, so a challenged fingerprint or IP is replaced instead of retried. Retry lines stay at DEBUG level, and a run that needed retries ends with one `Request health` line naming the profiles that were blocked. The actor stops after 180 seconds and saves the listings it already collected instead of waiting for the platform timeout.
 
 ```json
 {
@@ -221,7 +216,7 @@ Apify Residential proxy is used by default because Bid.cars answers `403` to dat
 - **Start from a real Bid.cars search** - Apply filters on Bid.cars first, then copy the full search-results URL into `url`.
 - **Keep test runs small** - Start with `results_wanted: 20` and `max_pages: 2`, then increase limits after checking the dataset.
 - **Use focused filters** - Narrow by make, model, year range, auction status, location, or sale document when you need a comparable vehicle set.
-- **Use keyword filtering for review queues** - Search for a model, VIN fragment, seller name, damage label, or lot number when you need a smaller subset.
+- **Use the site filters** - Apply make, model, year, status, auction type, and price filters on Bid.cars, then reuse that URL for consistent results.
 - **Expect optional fields** - Images, videos, 360 views, sale document details, and pricing fields depend on what Bid.cars publishes for each lot.
 - **Schedule stable searches** - Reuse the same filtered URL for recurring inventory snapshots and price monitoring.
 - **Report source changes** - Public listing pages can change. If a saved search stops returning expected fields, report the issue through the Actor Issues tab with the affected URL.
@@ -249,11 +244,11 @@ Yes. A Bid.cars search results URL is the best way to preserve the exact filters
 
 ### Can I collect Bid.cars listings without a URL?
 
-Yes. Leave `url` empty to use the default broad vehicle search, then use `keyword` or `location` when you need a narrower dataset.
+Yes. Leave `url` empty to use the default broad vehicle search, or paste any filtered Bid.cars search URL.
 
 ### Can I filter by VIN, lot number, seller, or damage?
 
-Yes. Use `keyword` to match text across vehicle title, tag, VIN, lot number, seller, loss type, primary damage, and sale document fields.
+Use the Bid.cars filters to narrow the search URL. The actor saves the fields Bid.cars returns for each listing, including VIN, lot, seller, damage, and sale document.
 
 ### Are duplicate Bid.cars listings removed?
 
