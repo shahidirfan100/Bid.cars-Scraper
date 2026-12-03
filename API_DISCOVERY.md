@@ -71,9 +71,9 @@ First record (values shortened):
 | Broad search | 5 | 2 | 1 | Pass |
 | Filtered make/model/status/year | 5 | 12 | 11 | Pass |
 | Archived search | 5 | 4 | 3 | Pass |
-| Direct API URL with `page=2` | 5 | 2 | 1 | Pass |
+| Direct API URL with `page=2` | 5 | 1 | 0 | Pass |
 | `status=Live&auction-type=IAAI` | 0 | 3 | 2 | Pass (valid empty result) |
-| Lot URL fallback | 5 | 2 | 1 | Pass |
+| Lot URL fallback | 5 | 1 | 0 | Pass |
 
 ## Field mapping
 
