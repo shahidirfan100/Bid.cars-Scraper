@@ -473,24 +473,26 @@ try {
         try {
             response = await fetchJson(url, proxy, referer, `Page ${page}`, startedAt + RUN_BUDGET_MS);
         } catch (error) {
-            if (savedCount > 0) {
+            if (savedCount + pending.length > 0) {
                 partial = true;
-                log.warning('Page failed; keeping saved results', { page, savedCount, cause: error.message });
+                log.warning('Page failed; keeping collected results', {
+                    page, savedCount, pendingCount: pending.length, cause: error.message,
+                });
                 break;
             }
             throw error;
         }
 
-        const records = Array.isArray(response && response.data) ? response.data : [];
+        if (!Array.isArray(response?.data)) {
+            const message = `Page ${page}: Bid.cars response is missing a valid data array`;
+            if (savedCount + pending.length === 0) throw new Error(message);
+            partial = true;
+            log.warning(message, { savedCount, pendingCount: pending.length });
+            break;
+        }
+        const records = response.data;
         if (!records.length) {
-            if (response && typeof response === 'object' && !('data' in response)) {
-                log.warning('Response shape changed: data[] is missing', {
-                    page,
-                    keys: Object.keys(response).slice(0, 10),
-                });
-            } else {
-                log.warning('Page returned no records', { page });
-            }
+            log.info('Page returned no records', { page });
             break;
         }
 
